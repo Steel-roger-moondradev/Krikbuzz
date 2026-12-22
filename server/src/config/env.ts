@@ -6,6 +6,9 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   CLIENT_URL: z.url().default('http://localhost:5173'),
+
+  DATABASE_URL: z.url(),
+  DIRECT_URL: z.url(),
 })
 
 const result = envSchema.safeParse(process.env)
