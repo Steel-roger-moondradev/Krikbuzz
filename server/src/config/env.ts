@@ -3,12 +3,19 @@ import 'dotenv/config'
 import { z } from 'zod'
 
 const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  NODE_ENV: z
+    .enum(['development', 'test', 'production'])
+    .default('development'),
+
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+
   CLIENT_URL: z.url().default('http://localhost:5173'),
 
   DATABASE_URL: z.url(),
   DIRECT_URL: z.url(),
+
+  JWT_SECRET: z.string().min(32),
+JWT_EXPIRES_IN: z.enum(['15m', '1h', '1d', '7d']).default('1d'),
 })
 
 const result = envSchema.safeParse(process.env)
