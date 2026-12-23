@@ -217,7 +217,7 @@ async function persistDelivery(
     )
     const lifecycle = getDeliveryLifecycle(state.innings, result.score, state.target)
 
-    await tx.ball.create({
+    const ball = await tx.ball.create({
       data: {
         matchId: MATCH_ID, seq: state.nextSeq, innings: state.innings,
         overNumber: result.overNumber, battingTeam: state.battingTeam,
@@ -227,6 +227,45 @@ async function persistDelivery(
         totalRuns: result.totalRuns, extraType: result.extraType,
         isLegalDelivery: result.isLegalDelivery, isWicket: result.isWicket,
         wicketType: result.wicketType, dismissedBatter: result.dismissedBatter,
+      },
+    })
+
+    await tx.outboxEvent.create({
+      data: {
+        aggregateType: 'Match',
+        aggregateId: MATCH_ID,
+        eventType: 'ball',
+        payload: {
+          type: 'ball',
+          matchId: MATCH_ID,
+          seq: ball.seq,
+          innings: ball.innings,
+          ball: {
+            id: ball.id,
+            seq: ball.seq,
+            innings: ball.innings,
+            overNumber: ball.overNumber,
+            battingTeam: ball.battingTeam,
+            striker: ball.striker,
+            nonStriker: ball.nonStriker,
+            bowler: ball.bowler,
+            batterRuns: ball.batterRuns,
+            extraRuns: ball.extraRuns,
+            totalRuns: ball.totalRuns,
+            extraType: ball.extraType,
+            isLegalDelivery: ball.isLegalDelivery,
+            isWicket: ball.isWicket,
+            wicketType: ball.wicketType,
+            dismissedBatter: ball.dismissedBatter,
+            createdAt: ball.createdAt.toISOString(),
+          },
+          score: {
+            runs: result.score.runs,
+            wickets: result.score.wickets,
+            legalBalls: result.score.legalBalls,
+          },
+          matchCompleted: lifecycle === 'MATCH_COMPLETED',
+        },
       },
     })
 

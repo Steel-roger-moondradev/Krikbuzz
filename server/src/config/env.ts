@@ -15,6 +15,7 @@ const envSchema = z.object({
   DIRECT_URL: z.url(),
 
   JWT_SECRET: z.string().min(32),
+  REDIS_URL: z.url().optional(),
 JWT_EXPIRES_IN: z.enum(['15m', '1h', '1d', '7d']).default('1d'),
 })
 
