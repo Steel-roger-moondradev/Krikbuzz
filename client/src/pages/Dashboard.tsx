@@ -1,9 +1,16 @@
 
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, CalendarDays, MapPin, RefreshCw } from 'lucide-react'
+import {
+  Activity,
+  CalendarDays,
+  MapPin,
+  RefreshCw,
+  LogOut,
+} from 'lucide-react'
 
 import { fetchMatches } from '../api/matchApi'
+import { useAuthStore } from '../stores/authStore'
 import type { Match } from '../types/match'
 
 function formatOvers(legalBalls: number): string {
@@ -68,7 +75,8 @@ function MatchCard({ match }: { match: Match }) {
               {match.runs}/{match.wickets}
             </p>
             <p className="mt-1 text-sm text-slate-400">
-              Innings {match.currentInnings} · Overs {formatOvers(match.legalBalls)}
+              Innings {match.currentInnings} · Overs{' '}
+              {formatOvers(match.legalBalls)}
             </p>
           </div>
         ) : (
@@ -96,6 +104,9 @@ function MatchCard({ match }: { match: Match }) {
 }
 
 function Dashboard() {
+  const user = useAuthStore((state) => state.user)
+  const logout = useAuthStore((state) => state.logout)
+
   const {
     data: matches,
     isLoading,
@@ -119,21 +130,63 @@ function Dashboard() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw size={16} className={isFetching ? 'animate-spin' : ''} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {user ? (
+              <>
+                <span className="text-sm text-slate-300">
+                  Welcome,{' '}
+                  <span className="font-semibold text-white">
+                    {user.name}
+                  </span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={logout}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800"
+                >
+                  <LogOut size={16} />
+                  Logout
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  to="/login"
+                  className="rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-300 transition hover:bg-slate-800"
+                >
+                  Login
+                </Link>
+
+                <Link
+                  to="/signup"
+                  className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
+                >
+                  Sign Up
+                </Link>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 transition hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw
+                size={16}
+                className={isFetching ? 'animate-spin' : ''}
+              />
+              Refresh
+            </button>
+          </div>
         </header>
 
         <section className="mt-10">
           <div className="mb-5 flex items-center gap-2">
             <Activity size={20} className="text-emerald-400" />
             <h2 className="text-xl font-semibold">Matches</h2>
+
             {matches && (
               <span className="text-sm text-slate-500">
                 ({matches.length})
@@ -160,6 +213,7 @@ function Dashboard() {
                   ? error.message
                   : 'An unexpected error occurred.'}
               </p>
+
               <button
                 type="button"
                 onClick={() => void refetch()}
@@ -172,8 +226,13 @@ function Dashboard() {
 
           {!isLoading && !isError && matches?.length === 0 && (
             <div className="rounded-xl border border-slate-800 bg-slate-900 p-8 text-center">
-              <CalendarDays className="mx-auto text-slate-500" size={28} />
-              <h3 className="mt-3 font-semibold">No matches available</h3>
+              <CalendarDays
+                className="mx-auto text-slate-500"
+                size={28}
+              />
+              <h3 className="mt-3 font-semibold">
+                No matches available
+              </h3>
               <p className="mt-2 text-sm text-slate-400">
                 Check back when matches are added.
               </p>
