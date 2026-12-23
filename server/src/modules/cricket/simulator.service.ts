@@ -1,3 +1,4 @@
+
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 
@@ -22,6 +23,11 @@ const LEASE_DURATION_MS = 10_000
 const RETRY_BASE_DELAY_MS = 1_000
 const RETRY_MAX_DELAY_MS = 10_000
 const LEASE_BUSY_RETRY_MS = 3_000
+
+const TRANSACTION_OPTIONS = {
+  maxWait: 15_000,
+  timeout: 30_000,
+}
 
 const INDIA_LINEUP = [
   'Rohit Sharma', 'Shubman Gill', 'Virat Kohli', 'Shreyas Iyer',
@@ -82,6 +88,7 @@ async function acquireLease(ownerId: string): Promise<LeaseResult> {
     where: { id: MATCH_ID },
     select: { status: true },
   })
+
   if (!match || match.status !== 'LIVE') return 'NOT_LIVE'
 
   const now = new Date()
@@ -100,6 +107,7 @@ async function acquireLease(ownerId: string): Promise<LeaseResult> {
       simulatorLeaseExpiresAt: new Date(now.getTime() + LEASE_DURATION_MS),
     },
   })
+
   return result.count === 1 ? 'ACQUIRED' : 'BUSY'
 }
 
@@ -112,86 +120,127 @@ async function releaseLease(ownerId: string): Promise<void> {
 
 /** Rebuild state from PostgreSQL so retries never trust possibly stale memory. */
 async function recoverSimulatorState(): Promise<SimulatorState | null> {
-  return prisma.$transaction(async (tx) => {
-    const match = await tx.match.findUnique({
-      where: { id: MATCH_ID },
-      select: {
-        status: true, currentInnings: true, runs: true, wickets: true,
-        legalBalls: true, target: true, teamA: true, teamB: true,
-      },
-    })
-    if (!match || match.status !== 'LIVE') return null
+  return prisma.$transaction(
+    async (tx) => {
+      const match = await tx.match.findUnique({
+        where: { id: MATCH_ID },
+        select: {
+          status: true,
+          currentInnings: true,
+          runs: true,
+          wickets: true,
+          legalBalls: true,
+          target: true,
+          teamA: true,
+          teamB: true,
+        },
+      })
 
-    const innings = match.currentInnings
-    const battingLineup = lineupForInnings(innings)
-    if (innings === 2 && match.target === null) {
-      throw new Error('Cannot resume the second innings without a target')
-    }
+      if (!match || match.status !== 'LIVE') return null
 
-    const battingTeam = innings === 1 ? match.teamA : match.teamB
-    const balls = await tx.ball.findMany({
-      where: { matchId: MATCH_ID, innings },
-      orderBy: { seq: 'asc' },
-      select: {
-        seq: true, overNumber: true, striker: true, nonStriker: true,
-        batterRuns: true, extraRuns: true, extraType: true,
-        isLegalDelivery: true, isWicket: true, wicketType: true,
-        dismissedBatter: true,
-      },
-    })
+      const innings = match.currentInnings
+      const battingLineup = lineupForInnings(innings)
 
-    const latestBall = balls.at(-1)
-    const latestMatchBall = await tx.ball.findFirst({
-      where: { matchId: MATCH_ID },
-      orderBy: { seq: 'desc' },
-      select: { seq: true },
-    })
-
-    if (!latestBall) {
-      return {
-        batting: initialBattingState(innings), innings, battingTeam,
-        runs: match.runs, wickets: match.wickets,
-        legalBalls: match.legalBalls, target: match.target,
-        nextSeq: (latestMatchBall?.seq ?? 0) + 1,
+      if (innings === 2 && match.target === null) {
+        throw new Error('Cannot resume the second innings without a target')
       }
-    }
 
-    const wicketsBeforeLatest = balls.slice(0, -1).filter((ball) => ball.isWicket).length
-    const legalBallsInLatestOver = balls.filter(
-      (ball) => ball.overNumber === latestBall.overNumber && ball.isLegalDelivery,
-    ).length
+      const battingTeam = innings === 1 ? match.teamA : match.teamB
 
-    const battingBeforeLatest: BattingState = {
-      striker: latestBall.striker,
-      nonStriker: latestBall.nonStriker,
-      nextBatterIndex: Math.min(2 + wicketsBeforeLatest, battingLineup.length),
-      battingLineup,
-    }
-    const latestInput: DeliveryInput = {
-      batterRuns: latestBall.batterRuns,
-      extraRuns: latestBall.extraRuns,
-      extraType: latestBall.extraType === 'PENALTY' ? 'NONE' : latestBall.extraType,
-      isWicket: latestBall.isWicket,
-      wicketType: latestBall.wicketType ?? undefined,
-      dismissedBatter: latestBall.dismissedBatter ?? undefined,
-    }
-    const battingAfterLatest = advanceBattingState(
-      battingBeforeLatest,
-      {
-        input: latestInput,
-        // This simulator currently generates no byes or leg-byes.
-        completedRuns: latestBall.batterRuns,
-      },
-      latestBall.isLegalDelivery && legalBallsInLatestOver === 6,
-    )
+      const balls = await tx.ball.findMany({
+        where: { matchId: MATCH_ID, innings },
+        orderBy: { seq: 'asc' },
+        select: {
+          seq: true,
+          overNumber: true,
+          striker: true,
+          nonStriker: true,
+          batterRuns: true,
+          extraRuns: true,
+          extraType: true,
+          isLegalDelivery: true,
+          isWicket: true,
+          wicketType: true,
+          dismissedBatter: true,
+        },
+      })
 
-    return {
-      batting: { ...battingAfterLatest, battingLineup },
-      innings, battingTeam, runs: match.runs, wickets: match.wickets,
-      legalBalls: match.legalBalls, target: match.target,
-      nextSeq: latestBall.seq + 1,
-    }
-  })
+      const latestBall = balls.at(-1)
+
+      const latestMatchBall = await tx.ball.findFirst({
+        where: { matchId: MATCH_ID },
+        orderBy: { seq: 'desc' },
+        select: { seq: true },
+      })
+
+      if (!latestBall) {
+        return {
+          batting: initialBattingState(innings),
+          innings,
+          battingTeam,
+          runs: match.runs,
+          wickets: match.wickets,
+          legalBalls: match.legalBalls,
+          target: match.target,
+          nextSeq: (latestMatchBall?.seq ?? 0) + 1,
+        }
+      }
+
+      const wicketsBeforeLatest = balls
+        .slice(0, -1)
+        .filter((ball) => ball.isWicket).length
+
+      const legalBallsInLatestOver = balls.filter(
+        (ball) =>
+          ball.overNumber === latestBall.overNumber &&
+          ball.isLegalDelivery,
+      ).length
+
+      const battingBeforeLatest: BattingState = {
+        striker: latestBall.striker,
+        nonStriker: latestBall.nonStriker,
+        nextBatterIndex: Math.min(
+          2 + wicketsBeforeLatest,
+          battingLineup.length,
+        ),
+        battingLineup,
+      }
+
+      const latestInput: DeliveryInput = {
+        batterRuns: latestBall.batterRuns,
+        extraRuns: latestBall.extraRuns,
+        extraType:
+          latestBall.extraType === 'PENALTY'
+            ? 'NONE'
+            : latestBall.extraType,
+        isWicket: latestBall.isWicket,
+        wicketType: latestBall.wicketType ?? undefined,
+        dismissedBatter: latestBall.dismissedBatter ?? undefined,
+      }
+
+      const battingAfterLatest = advanceBattingState(
+        battingBeforeLatest,
+        {
+          input: latestInput,
+          // This simulator currently generates no byes or leg-byes.
+          completedRuns: latestBall.batterRuns,
+        },
+        latestBall.isLegalDelivery && legalBallsInLatestOver === 6,
+      )
+
+      return {
+        batting: { ...battingAfterLatest, battingLineup },
+        innings,
+        battingTeam,
+        runs: match.runs,
+        wickets: match.wickets,
+        legalBalls: match.legalBalls,
+        target: match.target,
+        nextSeq: latestBall.seq + 1,
+      }
+    },
+    TRANSACTION_OPTIONS,
+  )
 }
 
 async function persistDelivery(
@@ -200,101 +249,144 @@ async function persistDelivery(
   input: DeliveryInput,
   batting: BattingState,
 ): Promise<PersistResult> {
-  return prisma.$transaction(async (tx) => {
-    const now = new Date()
-    const lease = await tx.match.updateMany({
-      where: {
-        id: MATCH_ID, status: 'LIVE', simulatorLeaseId: ownerId,
-        simulatorLeaseExpiresAt: { gt: now },
-      },
-      data: { simulatorLeaseExpiresAt: new Date(now.getTime() + LEASE_DURATION_MS) },
-    })
-    if (lease.count !== 1) return 'LEASE_LOST'
+  return prisma.$transaction(
+    async (tx) => {
+      const now = new Date()
 
-    const result = applyDelivery(
-      { runs: state.runs, wickets: state.wickets, legalBalls: state.legalBalls },
-      input,
-    )
-    const lifecycle = getDeliveryLifecycle(state.innings, result.score, state.target)
+      const lease = await tx.match.updateMany({
+        where: {
+          id: MATCH_ID,
+          status: 'LIVE',
+          simulatorLeaseId: ownerId,
+          simulatorLeaseExpiresAt: { gt: now },
+        },
+        data: {
+          simulatorLeaseExpiresAt: new Date(
+            now.getTime() + LEASE_DURATION_MS,
+          ),
+        },
+      })
 
-    const ball = await tx.ball.create({
-      data: {
-        matchId: MATCH_ID, seq: state.nextSeq, innings: state.innings,
-        overNumber: result.overNumber, battingTeam: state.battingTeam,
-        striker: batting.striker, nonStriker: batting.nonStriker,
-        bowler: state.innings === 1 ? 'Mitchell Starc' : 'Jasprit Bumrah',
-        batterRuns: result.batterRuns, extraRuns: result.extraRuns,
-        totalRuns: result.totalRuns, extraType: result.extraType,
-        isLegalDelivery: result.isLegalDelivery, isWicket: result.isWicket,
-        wicketType: result.wicketType, dismissedBatter: result.dismissedBatter,
-      },
-    })
+      if (lease.count !== 1) return 'LEASE_LOST'
 
-    await tx.outboxEvent.create({
-      data: {
-        aggregateType: 'Match',
-        aggregateId: MATCH_ID,
-        eventType: 'ball',
-        payload: {
-          type: 'ball',
+      const result = applyDelivery(
+        {
+          runs: state.runs,
+          wickets: state.wickets,
+          legalBalls: state.legalBalls,
+        },
+        input,
+      )
+
+      const lifecycle = getDeliveryLifecycle(
+        state.innings,
+        result.score,
+        state.target,
+      )
+
+      const ball = await tx.ball.create({
+        data: {
           matchId: MATCH_ID,
-          seq: ball.seq,
-          innings: ball.innings,
-          ball: {
-            id: ball.id,
+          seq: state.nextSeq,
+          innings: state.innings,
+          overNumber: result.overNumber,
+          battingTeam: state.battingTeam,
+          striker: batting.striker,
+          nonStriker: batting.nonStriker,
+          bowler:
+            state.innings === 1 ? 'Mitchell Starc' : 'Jasprit Bumrah',
+          batterRuns: result.batterRuns,
+          extraRuns: result.extraRuns,
+          totalRuns: result.totalRuns,
+          extraType: result.extraType,
+          isLegalDelivery: result.isLegalDelivery,
+          isWicket: result.isWicket,
+          wicketType: result.wicketType,
+          dismissedBatter: result.dismissedBatter,
+        },
+      })
+
+      await tx.outboxEvent.create({
+        data: {
+          aggregateType: 'Match',
+          aggregateId: MATCH_ID,
+          eventType: 'ball',
+          payload: {
+            type: 'ball',
+            matchId: MATCH_ID,
             seq: ball.seq,
             innings: ball.innings,
-            overNumber: ball.overNumber,
-            battingTeam: ball.battingTeam,
-            striker: ball.striker,
-            nonStriker: ball.nonStriker,
-            bowler: ball.bowler,
-            batterRuns: ball.batterRuns,
-            extraRuns: ball.extraRuns,
-            totalRuns: ball.totalRuns,
-            extraType: ball.extraType,
-            isLegalDelivery: ball.isLegalDelivery,
-            isWicket: ball.isWicket,
-            wicketType: ball.wicketType,
-            dismissedBatter: ball.dismissedBatter,
-            createdAt: ball.createdAt.toISOString(),
+            ball: {
+              id: ball.id,
+              seq: ball.seq,
+              innings: ball.innings,
+              overNumber: ball.overNumber,
+              battingTeam: ball.battingTeam,
+              striker: ball.striker,
+              nonStriker: ball.nonStriker,
+              bowler: ball.bowler,
+              batterRuns: ball.batterRuns,
+              extraRuns: ball.extraRuns,
+              totalRuns: ball.totalRuns,
+              extraType: ball.extraType,
+              isLegalDelivery: ball.isLegalDelivery,
+              isWicket: ball.isWicket,
+              wicketType: ball.wicketType,
+              dismissedBatter: ball.dismissedBatter,
+              createdAt: ball.createdAt.toISOString(),
+            },
+            score: {
+              runs: result.score.runs,
+              wickets: result.score.wickets,
+              legalBalls: result.score.legalBalls,
+            },
+            matchCompleted: lifecycle === 'MATCH_COMPLETED',
           },
-          score: {
-            runs: result.score.runs,
-            wickets: result.score.wickets,
-            legalBalls: result.score.legalBalls,
-          },
-          matchCompleted: lifecycle === 'MATCH_COMPLETED',
         },
-      },
-    })
+      })
 
-    if (lifecycle === 'START_SECOND_INNINGS') {
+      if (lifecycle === 'START_SECOND_INNINGS') {
+        await tx.match.update({
+          where: { id: MATCH_ID },
+          data: {
+            currentInnings: 2,
+            runs: 0,
+            wickets: 0,
+            legalBalls: 0,
+            target: result.score.runs + 1,
+            status: 'LIVE',
+          },
+        })
+
+        return 'INNINGS_CHANGED'
+      }
+
       await tx.match.update({
         where: { id: MATCH_ID },
         data: {
-          currentInnings: 2, runs: 0, wickets: 0, legalBalls: 0,
-          target: result.score.runs + 1, status: 'LIVE',
+          runs: result.score.runs,
+          wickets: result.score.wickets,
+          legalBalls: result.score.legalBalls,
+          status:
+            lifecycle === 'MATCH_COMPLETED' ? 'COMPLETED' : 'LIVE',
         },
       })
-      return 'INNINGS_CHANGED'
-    }
 
-    await tx.match.update({
-      where: { id: MATCH_ID },
-      data: {
-        runs: result.score.runs, wickets: result.score.wickets,
-        legalBalls: result.score.legalBalls,
-        status: lifecycle === 'MATCH_COMPLETED' ? 'COMPLETED' : 'LIVE',
-      },
-    })
-    return lifecycle === 'MATCH_COMPLETED' ? 'MATCH_COMPLETED' : 'PERSISTED'
-  })
+      return lifecycle === 'MATCH_COMPLETED'
+        ? 'MATCH_COMPLETED'
+        : 'PERSISTED'
+    },
+    TRANSACTION_OPTIONS,
+  )
 }
 
 /** Runs one lease-owned session. Any thrown error escapes to the supervisor. */
-async function runSession(ownerId: string, isStopped: () => boolean): Promise<SessionResult> {
+async function runSession(
+  ownerId: string,
+  isStopped: () => boolean,
+): Promise<SessionResult> {
   const lease = await acquireLease(ownerId)
+
   if (lease === 'NOT_LIVE') return 'NOT_LIVE'
   if (lease === 'BUSY') return 'RETRY'
   if (isStopped()) return 'STOPPED'
@@ -303,22 +395,47 @@ async function runSession(ownerId: string, isStopped: () => boolean): Promise<Se
   if (!state) return 'NOT_LIVE'
 
   let nextDeliveryAt = performance.now()
+
   while (!isStopped()) {
     if (
-      state.wickets >= 10 || state.legalBalls >= MAX_LEGAL_BALLS ||
-      (state.innings === 2 && state.target !== null && state.runs >= state.target)
-    ) return 'MATCH_COMPLETED'
+      state.wickets >= 10 ||
+      state.legalBalls >= MAX_LEGAL_BALLS ||
+      (state.innings === 2 &&
+        state.target !== null &&
+        state.runs >= state.target)
+    ) {
+      return 'MATCH_COMPLETED'
+    }
 
     const generated = generateDelivery(state.batting.striker)
+
     const result = applyDelivery(
-      { runs: state.runs, wickets: state.wickets, legalBalls: state.legalBalls },
+      {
+        runs: state.runs,
+        wickets: state.wickets,
+        legalBalls: state.legalBalls,
+      },
       generated.input,
     )
-    const overCompleted = result.isLegalDelivery && result.score.legalBalls % 6 === 0
-    const nextBatting = advanceBattingState(state.batting, generated, overCompleted)
-    const persisted = await persistDelivery(ownerId, state, generated.input, state.batting)
+
+    const overCompleted =
+      result.isLegalDelivery && result.score.legalBalls % 6 === 0
+
+    const nextBatting = advanceBattingState(
+      state.batting,
+      generated,
+      overCompleted,
+    )
+
+    const persisted = await persistDelivery(
+      ownerId,
+      state,
+      generated.input,
+      state.batting,
+    )
 
     if (persisted === 'LEASE_LOST') return 'RETRY'
+
     state.nextSeq += 1
 
     if (persisted === 'INNINGS_CHANGED') {
@@ -329,12 +446,18 @@ async function runSession(ownerId: string, isStopped: () => boolean): Promise<Se
       state.wickets = 0
       state.legalBalls = 0
       state.target = result.score.runs + 1
-      console.info(`[Simulator] Innings 1 complete. Australia target: ${state.target}`)
+
+      console.info(
+        `[Simulator] Innings 1 complete. Australia target: ${state.target}`,
+      )
     } else {
       state.runs = result.score.runs
       state.wickets = result.score.wickets
       state.legalBalls = result.score.legalBalls
-      state.batting = { ...nextBatting, battingLineup: lineupForInnings(state.innings) }
+      state.batting = {
+        ...nextBatting,
+        battingLineup: lineupForInnings(state.innings),
+      }
     }
 
     if (persisted === 'MATCH_COMPLETED') {
@@ -343,15 +466,22 @@ async function runSession(ownerId: string, isStopped: () => boolean): Promise<Se
     }
 
     nextDeliveryAt += TICK_INTERVAL_MS
+
     const delay = nextDeliveryAt - performance.now()
-    if (delay > 0) await sleep(delay)
-    else nextDeliveryAt = performance.now()
+
+    if (delay > 0) {
+      await sleep(delay)
+    } else {
+      nextDeliveryAt = performance.now()
+    }
   }
+
   return 'STOPPED'
 }
 
 export function startDemoSimulator(): () => Promise<void> {
   if (simulatorStarted) return async () => undefined
+
   simulatorStarted = true
 
   const ownerId = randomUUID()
@@ -359,39 +489,61 @@ export function startDemoSimulator(): () => Promise<void> {
 
   const runner = (async (): Promise<void> => {
     let consecutiveFailures = 0
+
     try {
       while (!stopped) {
         let sessionResult: SessionResult
+
         try {
           sessionResult = await runSession(ownerId, () => stopped)
         } catch (error) {
           consecutiveFailures += 1
+
           const delay = getSimulatorRetryDelay(
-            consecutiveFailures, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS,
+            consecutiveFailures,
+            RETRY_BASE_DELAY_MS,
+            RETRY_MAX_DELAY_MS,
           )
+
           console.error(
             `[Simulator] Session failed; retry ${consecutiveFailures} in ${delay}ms.`,
             error,
           )
+
           try {
             await releaseLease(ownerId)
           } catch (releaseError) {
-            console.error('[Simulator] Lease release failed:', releaseError)
+            console.error(
+              '[Simulator] Lease release failed:',
+              releaseError,
+            )
           }
+
           if (!stopped) await sleep(delay)
           continue
         }
 
-        if (sessionResult === 'NOT_LIVE' || sessionResult === 'MATCH_COMPLETED' || sessionResult === 'STOPPED') {
+        if (
+          sessionResult === 'NOT_LIVE' ||
+          sessionResult === 'MATCH_COMPLETED' ||
+          sessionResult === 'STOPPED'
+        ) {
           break
         }
 
         if (sessionResult === 'RETRY') {
           consecutiveFailures += 1
+
           const delay = getSimulatorRetryDelay(
-            consecutiveFailures, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS,
+            consecutiveFailures,
+            RETRY_BASE_DELAY_MS,
+            RETRY_MAX_DELAY_MS,
           )
-          console.warn(`[Simulator] Lease unavailable; retrying in ${delay}ms.`)
+
+          console.warn(
+            `[Simulator] Lease unavailable; retrying in ${delay}ms.`,
+          )
+
           if (!stopped) await sleep(delay)
           continue
         }
@@ -402,8 +554,12 @@ export function startDemoSimulator(): () => Promise<void> {
       try {
         await releaseLease(ownerId)
       } catch (error) {
-        console.error('[Simulator] Final lease release failed:', error)
+        console.error(
+          '[Simulator] Final lease release failed:',
+          error,
+        )
       }
+
       simulatorStarted = false
     }
   })()
