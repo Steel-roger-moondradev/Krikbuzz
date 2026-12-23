@@ -87,15 +87,18 @@ model Match {
   legalBalls     Int  @default(0)
   target         Int?
 
-  balls        Ball[]
-  predictions  Prediction[]
-  chatMessages ChatMessage[]
-  commentaries Commentary[]
+  balls                   Ball[]
+  predictions             Prediction[]
+  chatMessages            ChatMessage[]
+  commentaries            Commentary[]
+  simulatorLeaseId        String?
+  simulatorLeaseExpiresAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([status, startTime])
+  @@index([simulatorLeaseExpiresAt])
 }
 
 // -------------------- BALL --------------------

@@ -1,0 +1,45 @@
+import { disconnectDatabase, prisma } from '../src/config/prisma.js'
+
+async function main(): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const match = await tx.match.findUnique({
+      where: { id: 'demo' },
+      select: { id: true },
+    })
+
+    if (!match) {
+      throw new Error('Demo match not found. Run the Prisma seed first.')
+    }
+
+    // Clear demo-only match activity so sequence numbers restart cleanly.
+    await tx.commentary.deleteMany({ where: { matchId: 'demo' } })
+    await tx.chatMessage.deleteMany({ where: { matchId: 'demo' } })
+    await tx.prediction.deleteMany({ where: { matchId: 'demo' } })
+    await tx.ball.deleteMany({ where: { matchId: 'demo' } })
+
+    await tx.match.update({
+      where: { id: 'demo' },
+      data: {
+        status: 'LIVE',
+        currentInnings: 1,
+        runs: 0,
+        wickets: 0,
+        legalBalls: 0,
+        target: null,
+        simulatorLeaseId: null,
+        simulatorLeaseExpiresAt: null,
+      },
+    })
+  })
+
+  console.log('Demo match reset: India vs Australia, innings 1, 0/0.')
+}
+
+main()
+  .catch((error: unknown) => {
+    console.error('Failed to reset demo match:', error)
+    process.exitCode = 1
+  })
+  .finally(async () => {
+    await disconnectDatabase()
+  })
