@@ -11,6 +11,7 @@ import {
 } from './middleware/error.middleware.js'
 
 import authRouter from './modules/auth/auth.routes.js'
+import matchRouter from './modules/matches/match.routes.js'
 
 
 const app = express()
@@ -35,6 +36,7 @@ app.use(pinoHttp())
 // API routes
 app.use('/api/health', healthRouter)
 app.use('/api/auth', authRouter)
+app.use('/api/matches', matchRouter)
 // Unknown routes
 app.use(notFoundHandler)
 
