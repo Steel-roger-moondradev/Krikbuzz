@@ -96,7 +96,7 @@ export function attachWebSocketServer(server: Server): () => Promise<void> {
     let orderedBuffer: OrderedEventBuffer<BallEvent> | undefined
 
     const unsubscribe = subscribeToMatch(matchId, (event: MatchEvent) => {
-      if (event.type === 'chat') {
+      if (event.type === 'chat' || event.type === 'commentary' || event.type === 'summary') {
         send(webSocket, event)
         return
       }

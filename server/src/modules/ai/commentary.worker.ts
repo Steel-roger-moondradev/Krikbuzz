@@ -1,6 +1,8 @@
 
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
+import { getAiProvider } from './ai.provider.js'
+import { publishMatchEvent } from '../realtime/event-bus.js'
 
 const POLL_INTERVAL_MS = 1_000
 const LOCK_TIMEOUT_MS = 30_000
@@ -37,20 +39,6 @@ interface CommentaryJob {
   }
 }
 
-interface GroqResponse {
-  choices?: Array<{
-    finish_reason?: string | null
-    message?: {
-      content?: string | null
-      refusal?: string | null
-    }
-  }>
-  error?: {
-    message?: string
-    type?: string
-    code?: string
-  }
-}
 
 let running = false
 let workerPromise: Promise<void> | null = null
@@ -151,61 +139,8 @@ function buildPrompt(job: CommentaryJob): string {
 }
 
 async function generateCommentary(job: CommentaryJob): Promise<string> {
-  if (!env.GROQ_API_KEY) {
-    throw new Error('GROQ_API_KEY is not configured')
-  }
-
-  const response = await fetch(
-    'https://api.groq.com/openai/v1/chat/completions',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: env.GROQ_MODEL,
-        temperature: 0,
-        max_tokens: 300,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a precise live cricket commentator. Never fabricate match facts.',
-          },
-          {
-            role: 'user',
-            content: buildPrompt(job),
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    },
-  )
-
-  if (!response.ok) {
-    const details = await response.text()
-
-    throw new Error(
-      `Groq API error (${response.status}): ${details.slice(0, 300)}`,
-    )
-  }
-
-  const payload = (await response.json()) as GroqResponse
-  const choice = payload.choices?.[0]
-  const content = choice?.message?.content?.trim()
-
-  if (!content) {
-    const reason =
-      payload.error?.message ??
-      choice?.message?.refusal ??
-      choice?.finish_reason ??
-      'No content returned'
-
-    throw new Error(`Groq returned empty commentary: ${reason}`)
-  }
-
-  return content.slice(0, 1_000)
+  if (!job.ball) throw new Error('Commentary job has no associated ball')
+  return getAiProvider().generateCommentary(buildPrompt(job))
 }
 
 async function processJob(job: CommentaryJob): Promise<void> {
@@ -243,6 +178,20 @@ async function processJob(job: CommentaryJob): Promise<void> {
       return
     }
 
+    const completed = await prisma.commentary.findUnique({
+      where: { id: job.id },
+      select: {
+        id: true, matchId: true, content: true, model: true, createdAt: true,
+        ball: { select: { id: true, seq: true, innings: true, overNumber: true, totalRuns: true, isWicket: true, striker: true, bowler: true } },
+      },
+    })
+    if (completed) {
+      await publishMatchEvent({
+        type: 'commentary',
+        matchId: completed.matchId,
+        commentary: { ...completed, createdAt: completed.createdAt.toISOString() },
+      })
+    }
     console.log(`[AI commentary] Completed ${job.id}`)
   } catch (error) {
     const message =

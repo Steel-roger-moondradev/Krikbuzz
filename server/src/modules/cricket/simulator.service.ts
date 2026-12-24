@@ -372,6 +372,14 @@ async function persistDelivery(
         },
       })
 
+      if (lifecycle === 'START_SECOND_INNINGS' || lifecycle === 'MATCH_COMPLETED') {
+        await tx.$executeRaw`
+          INSERT INTO "InningsSummary" ("id", "matchId", "innings", "highlights", "status", "createdAt", "updatedAt")
+          VALUES (${randomUUID()}, ${MATCH_ID}, ${state.innings}, '[]'::jsonb, 'PENDING'::"SummaryStatus", NOW(), NOW())
+          ON CONFLICT ("matchId", "innings") DO NOTHING
+        `
+      }
+
       if (lifecycle === 'START_SECOND_INNINGS') {
         await tx.match.update({
           where: { id: MATCH_ID },

@@ -8,12 +8,14 @@ import { startOutboxPublisher } from './modules/realtime/outbox.publisher.js'
 import { attachWebSocketServer } from './modules/realtime/websocket.server.js'
 import { closeCommunityResources } from './modules/community/community.service.js'
 import { startCommentaryWorker } from './modules/ai/commentary.worker.js'
+import { startInningsSummaryWorker } from './modules/ai/innings-summary.worker.js'
 
 const server = createServer(app)
 let stopSimulator: (() => Promise<void>) | undefined
 let stopOutbox: (() => Promise<void>) | undefined
 let stopWebSocket: (() => Promise<void>) | undefined
 let stopCommentaryWorker: (() => Promise<void>) | undefined
+let stopSummaryWorker: (() => Promise<void>) | undefined
 let shuttingDown = false
 
 server.listen(env.PORT, () => {
@@ -24,6 +26,7 @@ server.listen(env.PORT, () => {
   stopOutbox = startOutboxPublisher()
   stopSimulator = startDemoSimulator()
   stopCommentaryWorker = startCommentaryWorker()
+  stopSummaryWorker = startInningsSummaryWorker()
 
   console.log('WebSocket server attached at /ws')
   console.log('Outbox publisher started')
@@ -39,10 +42,11 @@ async function shutdown(signal: string): Promise<void> {
     await stopSimulator?.()
     await stopOutbox?.()
     await stopCommentaryWorker?.()
+    await stopSummaryWorker?.()
     await stopWebSocket?.()
     await closeEventBus()
     await closeCommunityResources()
-    console.log('Simulator, outbox, commentary worker, WebSocket and Redis stopped')
+    console.log('Simulator, outbox, AI workers, WebSocket and Redis stopped')
   } catch (error) {
     console.error('Application shutdown error:', error)
     process.exitCode = 1

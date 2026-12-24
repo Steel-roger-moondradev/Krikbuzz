@@ -31,7 +31,9 @@ export interface BallEvent {
 }
 
 export interface ChatEvent { type: 'chat'; matchId: string; message: { id: string; userId: string; userName: string; text: string; createdAt: string } }
-export type MatchEvent = BallEvent | ChatEvent
+export interface CommentaryEvent { type: 'commentary'; matchId: string; commentary: { id: string; content: string; model: string | null; createdAt: string; ball: { id: string; seq: number; innings: number; overNumber: number; totalRuns: number; isWicket: boolean; striker: string; bowler: string } | null } }
+export interface SummaryEvent { type: 'summary'; matchId: string; innings: number; highlights: string[] }
+export type MatchEvent = BallEvent | ChatEvent | CommentaryEvent | SummaryEvent
 
 const CHANNEL = 'krikbuzz:match-events'
 const localBus = new EventEmitter()
@@ -43,7 +45,7 @@ let subscriber: Redis | null = null
 function dispatch(message: string): void {
   try {
     const event = JSON.parse(message) as MatchEvent
-    if ((event.type === 'ball' || event.type === 'chat') && typeof event.matchId === 'string') {
+    if ((event.type === 'ball' || event.type === 'chat' || event.type === 'commentary' || event.type === 'summary') && typeof event.matchId === 'string') {
       localBus.emit(event.matchId, event)
     }
   } catch (error) {

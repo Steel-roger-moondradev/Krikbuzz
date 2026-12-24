@@ -4,6 +4,7 @@ import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
 import { ApiError } from '../../middleware/error.middleware.js'
 import { publishMatchEvent } from '../realtime/event-bus.js'
+import { getAiProvider } from '../ai/ai.provider.js'
 
 type PredictionBucket =
   | 'RUNS_0_5'
@@ -101,125 +102,16 @@ async function enforceChatRateLimit(userId: string): Promise<void> {
 
 async function moderateText(text: string): Promise<boolean> {
   if (!env.GROQ_API_KEY) {
-    // Development fallback only. Configure GROQ_API_KEY in production.
+    // Fail closed in production; local fallback keeps development usable.
+    if (env.NODE_ENV === 'production') {
+      throw new ApiError(503, 'MODERATION_UNAVAILABLE', 'Chat moderation is not configured')
+    }
     return !/\b(idiot|moron|stupid|fuck\w*|shit\w*|racist\w*)\b/i.test(text)
   }
-
   try {
-    const response = await fetch(
-      'https://api.groq.com/openai/v1/chat/completions',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.GROQ_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: env.GROQ_MODEL,
-          temperature: 0,
-          max_tokens: 64,
-          reasoning_effort: 'low',
-          reasoning_format: 'hidden',
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'chat_moderation',
-              strict: true,
-              schema: {
-                type: 'object',
-                properties: {
-                  decision: {
-                    type: 'string',
-                    enum: ['ALLOW', 'REJECT'],
-                  },
-                },
-                required: ['decision'],
-                additionalProperties: false,
-              },
-            },
-          },
-          messages: [
-            {
-              role: 'system',
-              content: [
-                'You are a strict sports community moderation classifier.',
-                'Classify the user message for a cricket discussion platform.',
-                'ALLOW ordinary cricket discussion, match opinions, predictions,',
-                'greetings, and respectful disagreement.',
-                'REJECT harassment, hate speech, threats, sexual content,',
-                'personal information, and abusive profanity.',
-                'Return the decision using the required JSON schema.',
-              ].join(' '),
-            },
-            {
-              role: 'user',
-              content: text,
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(5_000),
-      },
-    )
-
-    if (!response.ok) {
-      throw new ApiError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation is temporarily unavailable',
-      )
-    }
-
-    const payload = (await response.json()) as {
-      choices?: Array<{
-        message?: {
-          content?: string | null
-        }
-      }>
-    }
-
-    const content = payload.choices?.[0]?.message?.content
-
-    if (!content) {
-      throw new ApiError(
-        503,
-        'MODERATION_INVALID_RESPONSE',
-        'Chat moderation returned an invalid response',
-      )
-    }
-
-    let result: { decision?: ModerationDecision }
-
-    try {
-      result = JSON.parse(content) as {
-        decision?: ModerationDecision
-      }
-    } catch {
-      throw new ApiError(
-        503,
-        'MODERATION_INVALID_RESPONSE',
-        'Chat moderation returned an invalid response',
-      )
-    }
-
-    if (result.decision !== 'ALLOW' && result.decision !== 'REJECT') {
-      throw new ApiError(
-        503,
-        'MODERATION_INVALID_RESPONSE',
-        'Chat moderation returned an invalid decision',
-      )
-    }
-
-    return result.decision === 'ALLOW'
-  } catch (error) {
-    if (error instanceof ApiError) {
-      throw error
-    }
-
-    throw new ApiError(
-      503,
-      'MODERATION_UNAVAILABLE',
-      'Chat moderation is temporarily unavailable',
-    )
+    return (await getAiProvider().moderateChat(text)) === 'ALLOW'
+  } catch {
+    throw new ApiError(503, 'MODERATION_UNAVAILABLE', 'Chat moderation is temporarily unavailable')
   }
 }
 
