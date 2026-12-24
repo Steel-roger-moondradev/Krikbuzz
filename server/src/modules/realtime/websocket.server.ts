@@ -3,7 +3,7 @@ import { URL } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
 import { prisma } from '../../config/prisma.js'
 import { env } from '../../config/env.js'
-import { subscribeToMatch, type BallEvent } from './event-bus.js'
+import { subscribeToMatch, type BallEvent, type MatchEvent } from './event-bus.js'
 import { OrderedEventBuffer } from './ordered-event-buffer.js'
 
 const MAX_REPLAY_PAGE = 500
@@ -95,7 +95,11 @@ export function attachWebSocketServer(server: Server): () => Promise<void> {
     const buffered: BallEvent[] = []
     let orderedBuffer: OrderedEventBuffer<BallEvent> | undefined
 
-    const unsubscribe = subscribeToMatch(matchId, (event) => {
+    const unsubscribe = subscribeToMatch(matchId, (event: MatchEvent) => {
+      if (event.type === 'chat') {
+        send(webSocket, event)
+        return
+      }
       if (event.seq <= cursor) return
       if (replaying) {
         buffered.push(event)

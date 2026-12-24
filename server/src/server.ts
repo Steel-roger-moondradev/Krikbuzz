@@ -6,11 +6,14 @@ import { startDemoSimulator } from './modules/cricket/simulator.service.js'
 import { closeEventBus } from './modules/realtime/event-bus.js'
 import { startOutboxPublisher } from './modules/realtime/outbox.publisher.js'
 import { attachWebSocketServer } from './modules/realtime/websocket.server.js'
+import { closeCommunityResources } from './modules/community/community.service.js'
+import { startCommentaryWorker } from './modules/ai/commentary.worker.js'
 
 const server = createServer(app)
 let stopSimulator: (() => Promise<void>) | undefined
 let stopOutbox: (() => Promise<void>) | undefined
 let stopWebSocket: (() => Promise<void>) | undefined
+let stopCommentaryWorker: (() => Promise<void>) | undefined
 let shuttingDown = false
 
 server.listen(env.PORT, () => {
@@ -20,6 +23,8 @@ server.listen(env.PORT, () => {
   stopWebSocket = attachWebSocketServer(server)
   stopOutbox = startOutboxPublisher()
   stopSimulator = startDemoSimulator()
+  stopCommentaryWorker = startCommentaryWorker()
+
   console.log('WebSocket server attached at /ws')
   console.log('Outbox publisher started')
   console.log('Demo cricket simulator started')
@@ -33,11 +38,13 @@ async function shutdown(signal: string): Promise<void> {
   try {
     await stopSimulator?.()
     await stopOutbox?.()
+    await stopCommentaryWorker?.()
     await stopWebSocket?.()
     await closeEventBus()
-    console.log('Simulator, outbox, WebSocket and Redis stopped')
+    await closeCommunityResources()
+    console.log('Simulator, outbox, commentary worker, WebSocket and Redis stopped')
   } catch (error) {
-    console.error('Realtime shutdown error:', error)
+    console.error('Application shutdown error:', error)
     process.exitCode = 1
   }
 

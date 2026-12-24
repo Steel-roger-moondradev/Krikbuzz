@@ -37,9 +37,9 @@ enum PredictionBucket {
   RUNS_11_15
   RUNS_16_PLUS
 }
-
 enum CommentaryStatus {
   PENDING
+  PROCESSING
   COMPLETED
   FAILED
 }
@@ -200,12 +200,17 @@ model Commentary {
   content String
   status  CommentaryStatus @default(PENDING)
 
-  model     String?
+  model       String?
+  attempts    Int       @default(0)
+  availableAt DateTime  @default(now())
+  lockedAt    DateTime?
+  lastError   String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([matchId, createdAt])
-  @@index([status, createdAt])
+  @@index([status, availableAt])
 }
 
 // -------------------- OUTBOX EVENT --------------------

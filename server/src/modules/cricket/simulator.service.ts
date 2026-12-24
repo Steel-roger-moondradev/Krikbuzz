@@ -306,6 +306,33 @@ async function persistDelivery(
         },
       })
 
+      // Enqueue AI commentary in the same transaction as the persisted ball.
+      await tx.commentary.create({
+        data: {
+          matchId: MATCH_ID,
+          ballId: ball.id,
+          content: 'Generating match commentary...',
+          status: 'PENDING',
+        },
+      })
+
+      // Resolve predictions atomically when this delivery completes an over.
+      if ((result.isLegalDelivery && result.score.legalBalls % 6 === 0) || lifecycle !== 'CONTINUE') {
+        const overBalls = await tx.ball.findMany({
+          where: { matchId: MATCH_ID, innings: state.innings, overNumber: result.overNumber },
+          select: { totalRuns: true },
+        })
+        const overRuns = overBalls.reduce((sum, item) => sum + item.totalRuns, 0)
+        const bucket = overRuns <= 5 ? 'RUNS_0_5' : overRuns <= 10 ? 'RUNS_6_10' : overRuns <= 15 ? 'RUNS_11_15' : 'RUNS_16_PLUS'
+        const predictions = await tx.prediction.findMany({
+          where: { matchId: MATCH_ID, innings: state.innings, overNumber: result.overNumber, resolvedAt: null },
+          select: { id: true, predictedBucket: true },
+        })
+        for (const prediction of predictions) {
+          await tx.prediction.update({ where: { id: prediction.id }, data: { points: prediction.predictedBucket === bucket ? 10 : 0, resolvedAt: now } })
+        }
+      }
+
       await tx.outboxEvent.create({
         data: {
           aggregateType: 'Match',

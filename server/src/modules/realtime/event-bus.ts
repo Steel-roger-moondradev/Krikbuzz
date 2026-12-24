@@ -30,6 +30,9 @@ export interface BallEvent {
   matchCompleted?: boolean
 }
 
+export interface ChatEvent { type: 'chat'; matchId: string; message: { id: string; userId: string; userName: string; text: string; createdAt: string } }
+export type MatchEvent = BallEvent | ChatEvent
+
 const CHANNEL = 'krikbuzz:match-events'
 const localBus = new EventEmitter()
 localBus.setMaxListeners(0)
@@ -39,8 +42,8 @@ let subscriber: Redis | null = null
 
 function dispatch(message: string): void {
   try {
-    const event = JSON.parse(message) as BallEvent
-    if (event.type === 'ball' && typeof event.matchId === 'string') {
+    const event = JSON.parse(message) as MatchEvent
+    if ((event.type === 'ball' || event.type === 'chat') && typeof event.matchId === 'string') {
       localBus.emit(event.matchId, event)
     }
   } catch (error) {
@@ -61,16 +64,18 @@ if (env.REDIS_URL) {
   console.warn('[Realtime] REDIS_URL is not configured; using single-process event delivery.')
 }
 
-export async function publishBallEvent(event: BallEvent): Promise<void> {
+export async function publishMatchEvent(event: MatchEvent): Promise<void> {
   const message = JSON.stringify(event)
   // Local delivery supports development without Redis. Redis extends delivery across instances.
   if (publisher) await publisher.publish(CHANNEL, message)
   else localBus.emit(event.matchId, event)
 }
 
+export const publishBallEvent = publishMatchEvent;
+
 export function subscribeToMatch(
   matchId: string,
-  listener: (event: BallEvent) => void,
+  listener: (event: MatchEvent) => void,
 ): () => void {
   localBus.on(matchId, listener)
   return () => localBus.off(matchId, listener)

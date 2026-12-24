@@ -1,30 +1,74 @@
-
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Radio, Wifi, Send, Trophy, Target } from 'lucide-react'
+import { fetchMatchById } from '../api/matchApi'
+import { askMatch, fetchCommentary } from '../api/aiApi'
+import { fetchChat, fetchLeaderboard, sendChat, submitPrediction, type ChatMessage, type PredictionBucket } from '../api/communityApi'
+import { useAuthStore } from '../stores/authStore'
+import type { Match } from '../types/match'
 
+interface Ball { id: string; seq: number; innings: number; overNumber: number; battingTeam: string; striker: string; nonStriker: string; bowler: string; batterRuns: number; extraRuns: number; totalRuns: number; extraType: string; isLegalDelivery: boolean; isWicket: boolean; wicketType: string | null; dismissedBatter: string | null; createdAt: string }
+interface SocketMessage { type: 'snapshot' | 'ball' | 'ready' | 'chat'; match?: Match; matchId?: string; seq?: number; ball?: Ball; message?: ChatMessage }
+type ConnectionState = 'connecting' | 'connected' | 'reconnecting'
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api'
+const WS_URL = API_URL.replace(/^http/, 'ws').replace(/\/api\/?$/, '')
+const buckets: { value: PredictionBucket; label: string }[] = [
+  { value: 'RUNS_0_5', label: '0–5 runs' }, { value: 'RUNS_6_10', label: '6–10 runs' }, { value: 'RUNS_11_15', label: '11–15 runs' }, { value: 'RUNS_16_PLUS', label: '16+ runs' },
+]
+function formatOvers(legalBalls: number) { return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}` }
+function deliveryLabel(ball: Ball) { if (ball.isWicket) return 'W'; if (ball.extraType === 'WIDE') return `${ball.totalRuns}wd`; if (ball.extraType === 'NO_BALL') return `${ball.totalRuns}nb`; if (ball.extraType === 'BYE') return `${ball.totalRuns}b`; if (ball.extraType === 'LEG_BYE') return `${ball.totalRuns}lb`; return String(ball.totalRuns) }
 function MatchCentre() {
-  const { matchId } = useParams<{ matchId: string }>()
-
-  return (
-    <main className="min-h-screen bg-slate-950 p-6 text-white">
-      <div className="mx-auto max-w-6xl">
-        <Link to="/" className="text-emerald-400 hover:underline">
-          ← Back to Dashboard
-        </Link>
-
-        <section className="mt-8 rounded-xl border border-slate-800 bg-slate-900 p-8">
-          <p className="text-sm font-semibold uppercase tracking-wider text-emerald-400">
-            Match Centre
-          </p>
-          <h1 className="mt-3 text-3xl font-bold">
-            Match: {matchId}
-          </h1>
-          <p className="mt-3 text-slate-400">
-            Live score, ball-by-ball commentary and fan interaction will appear here.
-          </p>
-        </section>
-      </div>
-    </main>
-  )
+  const { matchId = '' } = useParams<{ matchId: string }>()
+  const queryClient = useQueryClient()
+  const user = useAuthStore((state) => state.user)
+  const [balls, setBalls] = useState<Ball[]>([])
+  const [connection, setConnection] = useState<ConnectionState>('connecting')
+  const [chatText, setChatText] = useState('')
+  const [chatError, setChatError] = useState('')
+  const [predictionSubmitted, setPredictionSubmitted] = useState(false)
+  const [liveMessages, setLiveMessages] = useState<ChatMessage[]>([])
+  const [question, setQuestion] = useState('')
+  const [aiAnswer, setAiAnswer] = useState('')
+  const lastSeq = useRef(0)
+  const matchQuery = useQuery({ queryKey: ['match', matchId], queryFn: () => fetchMatchById(matchId), enabled: Boolean(matchId) })
+  const leaderboardQuery = useQuery({ queryKey: ['leaderboard', matchId], queryFn: () => fetchLeaderboard(matchId), enabled: Boolean(matchId), refetchInterval: 10_000 })
+  const chatQuery = useQuery({ queryKey: ['chat', matchId], queryFn: () => fetchChat(matchId), enabled: Boolean(matchId) })
+  const commentaryQuery = useQuery({ queryKey: ['commentary', matchId], queryFn: () => fetchCommentary(matchId), enabled: Boolean(matchId), refetchInterval: 3_000 })
+  const askMutation = useMutation({ mutationFn: (text: string) => askMatch(matchId, text), onSuccess: (result) => { setAiAnswer(result.answer); setQuestion('') } })
+  const predictionMutation = useMutation({ mutationFn: (bucket: PredictionBucket) => submitPrediction(matchId, { innings: matchQuery.data!.currentInnings, over: Math.floor(matchQuery.data!.legalBalls / 6) + 1, bucket }), onSuccess: () => setPredictionSubmitted(true) })
+  const chatMutation = useMutation({ mutationFn: (text: string) => sendChat(matchId, text), onSuccess: (message) => { setLiveMessages((old) => [...old.filter((item) => item.id !== message.id), message].slice(-50)); setChatText(''); setChatError(''); void queryClient.invalidateQueries({ queryKey: ['chat', matchId] }) }, onError: (error: unknown) => { const e = error as { response?: { data?: { error?: { message?: string } } } }; setChatError(e.response?.data?.error?.message ?? 'Unable to send message') } })
+  useEffect(() => { lastSeq.current = 0; setBalls([]); setLiveMessages([]); setPredictionSubmitted(false); setAiAnswer(''); setQuestion('') }, [matchId])
+  useEffect(() => { setPredictionSubmitted(false) }, [matchId, matchQuery.data?.currentInnings, Math.floor((matchQuery.data?.legalBalls ?? 0) / 6)])
+  useEffect(() => {
+    if (!matchId) return
+    let disposed = false; let socket: WebSocket | null = null; let retryTimer: ReturnType<typeof setTimeout> | undefined; let retryDelay = 1000
+    const connect = () => { if (disposed) return; setConnection(lastSeq.current > 0 ? 'reconnecting' : 'connecting'); const currentSocket = new WebSocket(`${WS_URL}/ws?matchId=${encodeURIComponent(matchId)}&since=${lastSeq.current}`); socket = currentSocket
+      currentSocket.onopen = () => { retryDelay = 1000; setConnection('connected') }
+      currentSocket.onmessage = (message) => { let event: SocketMessage; try { event = JSON.parse(String(message.data)) as SocketMessage } catch { return }
+        if (event.type === 'snapshot') { void queryClient.invalidateQueries({ queryKey: ['match', matchId] }); return }
+        if (event.type === 'chat' && event.message) { setLiveMessages((old) => [...old.filter((item) => item.id !== event.message!.id), event.message!].slice(-50)); return }
+        if (event.type === 'ball' && event.ball && typeof event.seq === 'number') { if (event.seq <= lastSeq.current) return; lastSeq.current = event.seq; setBalls((old) => [...old.filter((ball) => ball.seq !== event.seq), event.ball!].slice(-60)); void queryClient.invalidateQueries({ queryKey: ['match', matchId] }); void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] }); void queryClient.invalidateQueries({ queryKey: ['commentary', matchId] }) }
+      }
+      currentSocket.onclose = () => { if (disposed) return; setConnection('reconnecting'); retryTimer = setTimeout(connect, retryDelay); retryDelay = Math.min(retryDelay * 2, 10000) }; currentSocket.onerror = () => currentSocket.close()
+    }; connect(); return () => { disposed = true; if (retryTimer) clearTimeout(retryTimer); socket?.close() }
+  }, [matchId, queryClient])
+  const match = matchQuery.data; const recentBalls = balls.slice(-12).reverse(); const messages = [...(chatQuery.data ?? []), ...liveMessages].filter((item, index, all) => all.findIndex((x) => x.id === item.id) === index).slice(-50)
+  const predictionOpen = Boolean(match && !predictionSubmitted && match.status === 'LIVE' && match.legalBalls % 6 === 0 && !balls.some((ball) => ball.innings === match.currentInnings && ball.overNumber === Math.floor(match.legalBalls / 6) + 1))
+  const onSendChat = (event: FormEvent) => { event.preventDefault(); if (chatText.trim()) chatMutation.mutate(chatText.trim()) }
+  const onAskMatch = (event: FormEvent) => { event.preventDefault(); if (question.trim().length >= 3) { setAiAnswer(''); askMutation.mutate(question.trim()) } }
+  return <main className="min-h-screen bg-slate-950 px-4 py-6 text-white sm:px-6"><div className="mx-auto max-w-6xl"><Link to="/" className="inline-flex items-center gap-2 text-sm text-emerald-400 hover:underline"><ArrowLeft size={16}/> Back to Dashboard</Link>
+    {matchQuery.isLoading && <section className="mt-8 rounded-2xl border border-slate-800 bg-slate-900 p-8 text-slate-300" role="status">Loading match...</section>}
+    {matchQuery.isError && <section className="mt-8 rounded-2xl border border-red-900 bg-slate-900 p-8"><h1 className="text-xl font-semibold">Unable to load match</h1><p className="mt-2 text-sm text-slate-400">Check the API connection and try again.</p><button onClick={() => void matchQuery.refetch()} className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950">Retry</button></section>}
+    {match && <><header className="mt-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-400">Match Centre</p><h1 className="mt-2 text-2xl font-bold sm:text-3xl">{match.title}</h1><p className="mt-1 text-sm text-slate-400">{match.venue || 'Venue not announced'}</p></div><div className="flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900 px-3 py-2 text-xs">{connection === 'connected' ? <Wifi size={14} className="text-emerald-400"/> : <Radio size={14} className="text-amber-400"/>}<span className="capitalize text-slate-300">{connection}</span></div></header>
+    <section className="mt-6 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-7"><div className="flex items-center justify-between gap-3"><span className="text-xs font-semibold uppercase tracking-widest text-slate-400">{match.status}</span><span className="text-xs text-slate-500">Innings {match.currentInnings}</span></div><div className="mt-5 grid grid-cols-2 gap-4"><div><p className="text-sm text-slate-400">{match.currentInnings === 1 ? match.teamA : match.teamB}</p><p className="mt-1 text-4xl font-bold tabular-nums sm:text-5xl">{match.runs}/{match.wickets}</p><p className="mt-2 text-sm text-slate-400">{formatOvers(match.legalBalls)} overs</p></div><div className="text-right"><p className="text-sm text-slate-400">Opponent</p><p className="mt-2 text-lg font-semibold">{match.currentInnings === 1 ? match.teamB : match.teamA}</p>{match.target !== null && <p className="mt-2 text-sm text-amber-300">Target: {match.target}</p>}</div></div>{match.status === 'COMPLETED' && <p className="mt-5 border-t border-slate-800 pt-4 text-sm font-semibold text-emerald-400">Match completed</p>}</section>
+    <div className="mt-6 grid gap-6 lg:grid-cols-[1.1fr_0.9fr]"><div className="space-y-6"><section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><div className="flex items-center gap-2"><Target className="text-emerald-400" size={19}/><h2 className="font-semibold">Over prediction</h2></div><p className="mt-2 text-sm text-slate-400">Predict total runs in over {Math.floor(match.legalBalls / 6) + 1}. Correct predictions earn 10 points.</p>{!user ? <p className="mt-4 text-sm text-amber-300">Log in to submit a prediction.</p> : !predictionOpen ? <p className="mt-4 text-sm text-slate-400">Predictions are locked once the over begins.</p> : <div className="mt-4 grid grid-cols-2 gap-2">{buckets.map((bucket) => <button key={bucket.value} disabled={predictionMutation.isPending} onClick={() => predictionMutation.mutate(bucket.value)} className="rounded-lg border border-slate-700 px-3 py-3 text-sm font-semibold hover:border-emerald-400 hover:bg-emerald-500/10 disabled:opacity-50">{bucket.label}</button>)}</div>}{predictionMutation.isError && <p role="alert" className="mt-3 text-sm text-red-400">{(predictionMutation.error as Error).message}</p>}{predictionSubmitted && <p className="mt-3 text-sm text-emerald-400">Prediction submitted for this over.</p>}</section>
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">AI match commentary</h2><span className="text-xs text-slate-500">Groq-powered</span></div>{commentaryQuery.isLoading ? <p className="mt-4 text-sm text-slate-400">Loading commentary...</p> : commentaryQuery.isError ? <p className="mt-4 text-sm text-red-400">Unable to load AI commentary.</p> : commentaryQuery.data?.length ? <div className="mt-4 space-y-3" aria-live="polite">{[...commentaryQuery.data].reverse().map((item) => <article key={item.id} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3"><p className="text-sm leading-6 text-slate-200">{item.content}</p><p className="mt-2 text-xs text-slate-500">{item.ball ? `Innings ${item.ball.innings} · Over ${item.ball.overNumber} · ${item.ball.striker} vs ${item.ball.bowler}` : 'Match commentary'}</p></article>)}</div> : <p className="mt-4 text-sm text-slate-400">AI commentary will appear after the next simulator delivery is processed.</p>}</section>
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><h2 className="font-semibold">Ask Match</h2><p className="mt-1 text-sm text-slate-400">Ask questions about this match. Answers use the available score and recent delivery data.</p><form onSubmit={onAskMatch} className="mt-4 space-y-2"><label htmlFor="ask-match" className="sr-only">Ask a question about this match</label><textarea id="ask-match" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} rows={3} placeholder="What happened in the last few deliveries?" className="w-full resize-y rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-emerald-400"/><button type="submit" disabled={!user || question.trim().length < 3 || askMutation.isPending} className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50">{askMutation.isPending ? 'Thinking...' : 'Ask'}</button></form>{!user && <p className="mt-2 text-xs text-amber-300">Log in to use Ask Match.</p>}{askMutation.isError && <p role="alert" className="mt-3 text-sm text-red-400">{(askMutation.error as Error).message || 'Unable to answer this question.'}</p>}{aiAnswer && <div className="mt-4 rounded-lg border border-emerald-900/70 bg-emerald-950/30 p-3"><p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">AI answer</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-200">{aiAnswer}</p></div>}</section>
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><h2 className="font-semibold">Live ball feed</h2><span className="text-xs text-slate-500">Latest {recentBalls.length} deliveries</span>{recentBalls.length === 0 ? <p className="mt-5 text-sm text-slate-400">Waiting for ball events...</p> : <div className="mt-4 space-y-3">{recentBalls.map((ball) => <div key={ball.seq} className="flex items-center justify-between border-b border-slate-800 pb-3 text-sm"><div><p className="font-medium text-slate-200">{ball.bowler} to {ball.striker}</p><p className="mt-1 text-xs text-slate-500">Innings {ball.innings} · Over {ball.overNumber}</p></div><span className={`min-w-10 rounded-lg px-3 py-2 text-center font-bold ${ball.isWicket ? 'bg-red-500/15 text-red-300' : ball.totalRuns >= 4 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-white'}`}>{deliveryLabel(ball)}</span></div>)}</div>}</section></div>
+    <div className="space-y-6"><section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><div className="flex items-center gap-2"><Trophy className="text-amber-400" size={19}/><h2 className="font-semibold">Leaderboard</h2></div>{leaderboardQuery.isLoading ? <p className="mt-4 text-sm text-slate-400">Loading rankings...</p> : leaderboardQuery.isError ? <p className="mt-4 text-sm text-red-400">Unable to load leaderboard.</p> : leaderboardQuery.data?.length ? <ol className="mt-4 space-y-3">{leaderboardQuery.data.map((entry) => <li key={entry.userId} className="flex items-center justify-between border-b border-slate-800 pb-3 text-sm"><span><span className="mr-3 text-slate-500">#{entry.rank}</span><span className="font-medium">{entry.name}</span></span><span className="font-bold text-emerald-400">{entry.points} pts</span></li>)}</ol> : <p className="mt-4 text-sm text-slate-400">No predictions scored yet.</p>}</section>
+    <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5"><h2 className="font-semibold">Live fan chat</h2><div className="mt-4 max-h-80 space-y-3 overflow-y-auto" aria-live="polite">{messages.length === 0 ? <p className="text-sm text-slate-400">No messages yet. Start the conversation.</p> : messages.map((message) => <article key={message.id} className="rounded-lg bg-slate-800/70 p-3"><p className="text-xs font-semibold text-emerald-300">{message.userName}</p><p className="mt-1 break-words text-sm text-slate-200">{message.text}</p></article>)}</div>{user ? <form onSubmit={onSendChat} className="mt-4"><label htmlFor="chat-message" className="sr-only">Chat message</label><div className="flex gap-2"><input id="chat-message" value={chatText} onChange={(event) => setChatText(event.target.value)} maxLength={500} placeholder="Share your thoughts..." className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-emerald-400"/><button type="submit" disabled={!chatText.trim() || chatMutation.isPending} aria-label="Send chat message" className="rounded-lg bg-emerald-500 px-3 text-slate-950 disabled:opacity-50"><Send size={17}/></button></div><p className="mt-2 text-xs text-slate-500">Maximum 5 messages per 10 seconds.</p>{chatError && <p role="alert" className="mt-2 text-sm text-red-400">{chatError}</p>}</form> : <p className="mt-4 text-sm text-amber-300">Log in to participate in chat.</p>}</section></div></div></>}
+  </div></main>
 }
-
 export default MatchCentre

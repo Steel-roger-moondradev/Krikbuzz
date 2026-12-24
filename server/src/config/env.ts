@@ -16,6 +16,8 @@ const envSchema = z.object({
 
   JWT_SECRET: z.string().min(32),
   REDIS_URL: z.url().optional(),
+  GROQ_API_KEY: z.string().min(1).optional(),
+  GROQ_MODEL: z.string().default('llama-3.3-70b-versatile'),
 JWT_EXPIRES_IN: z.enum(['15m', '1h', '1d', '7d']).default('1d'),
 })
 
