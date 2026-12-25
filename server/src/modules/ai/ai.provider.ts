@@ -79,16 +79,21 @@ export const groqProvider: AiProvider = {
     180,
   ),
   summarizeInnings: async (facts) => {
-    const content = await groqChat(
-      'Create exactly three short factual highlights for this completed cricket innings. Use only the supplied statistics. Return valid JSON as an array of exactly three strings, with no markdown.',
-      JSON.stringify(facts),
-      220,
-    )
-    const parsed = JSON.parse(content) as unknown
-    if (!Array.isArray(parsed) || parsed.length !== 3 || parsed.some((item) => typeof item !== 'string' || !item.trim())) {
-      throw new Error('Groq returned an invalid innings summary')
+    try {
+      const content = await groqChat(
+        'Create exactly three short factual highlights for this completed cricket innings. Use only the supplied statistics. Return valid JSON as an array of exactly three strings, with no markdown.',
+        JSON.stringify(facts),
+        220,
+      )
+      const parsed = JSON.parse(content) as unknown
+      if (!Array.isArray(parsed) || parsed.length !== 3 || parsed.some((item) => typeof item !== 'string' || !item.trim())) {
+        throw new Error('Groq returned an invalid innings summary')
+      }
+      return parsed.map((item) => item.trim().slice(0, 240))
+    } catch (error) {
+      console.warn('[AI summary] Using deterministic highlights fallback:', error instanceof Error ? error.message : 'unknown provider error')
+      return buildDeterministicHighlights(facts)
     }
-    return parsed.map((item) => item.trim().slice(0, 240))
   },
   moderateChat: async (text) => {
     const content = await groqChat(
@@ -100,6 +105,36 @@ export const groqProvider: AiProvider = {
     if (parsed.decision !== 'ALLOW' && parsed.decision !== 'REJECT') throw new Error('Invalid moderation response')
     return parsed.decision
   },
+}
+
+/** Build three factual highlights exclusively from persisted innings aggregates. */
+export function buildDeterministicHighlights(input: unknown): string[] {
+  const facts = (input && typeof input === 'object' ? input : {}) as {
+    innings?: number
+    totalRuns?: number
+    wickets?: number
+    deliveries?: number
+    overs?: string
+    batterRuns?: number
+    topBatter?: { name?: string; runs?: number } | null
+    leadingWicketTaker?: { name?: string; wickets?: number } | null
+  }
+  const innings = Number.isFinite(facts.innings) ? facts.innings : 0
+  const runs = Number.isFinite(facts.totalRuns) ? facts.totalRuns : 0
+  const wickets = Number.isFinite(facts.wickets) ? facts.wickets : 0
+  const deliveries = Number.isFinite(facts.deliveries) ? facts.deliveries : 0
+  const overs = typeof facts.overs === 'string' ? facts.overs : '0.0'
+  const batter = facts.topBatter
+  const bowler = facts.leadingWicketTaker
+
+  const scoreLine = `Innings ${innings} finished on ${runs}/${wickets} after ${overs} overs.`
+  const battingLine = batter && typeof batter.name === 'string' && Number.isFinite(batter.runs)
+    ? `${batter.name} was the leading run-scorer with ${batter.runs} runs.`
+    : `The innings recorded ${Number.isFinite(facts.batterRuns) ? facts.batterRuns : 0} runs from the bat.`
+  const bowlingLine = bowler && typeof bowler.name === 'string' && Number.isFinite(bowler.wickets)
+    ? `${bowler.name} took ${bowler.wickets} wickets.`
+    : `${deliveries} deliveries were recorded in the innings.`
+  return [scoreLine, battingLine, bowlingLine]
 }
 
 export function getAiProvider(): AiProvider {

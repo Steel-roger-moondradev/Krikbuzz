@@ -90,10 +90,8 @@ async function processOne(): Promise<boolean> {
 }
 
 export function startInningsSummaryWorker(): () => Promise<void> {
-  if (running || !env.GROQ_API_KEY) {
-    if (!env.GROQ_API_KEY) console.warn('[AI summary] Worker disabled: GROQ_API_KEY is not configured')
-    return async () => undefined
-  }
+  if (running) return async () => undefined
+  if (!env.GROQ_API_KEY) console.warn('[AI summary] GROQ_API_KEY is not configured; deterministic highlights fallback is enabled')
   running = true
   runner = (async () => {
     while (running) {
