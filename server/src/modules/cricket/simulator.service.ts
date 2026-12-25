@@ -25,6 +25,10 @@ const RETRY_MAX_DELAY_MS = 10_000
 const LEASE_BUSY_RETRY_MS = 3_000
 
 const TRANSACTION_OPTIONS = {
+  // The simulator and prediction service both update/lock the Match row.
+  // Use the same isolation level so normal concurrent updates wait instead
+  // of producing SERIALIZABLE (40001) conflicts.
+  isolationLevel: 'ReadCommitted' as const,
   maxWait: 15_000,
   timeout: 30_000,
 }

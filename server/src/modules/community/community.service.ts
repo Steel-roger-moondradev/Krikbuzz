@@ -12,8 +12,6 @@ type PredictionBucket =
   | 'RUNS_11_15'
   | 'RUNS_16_PLUS'
 
-type ModerationDecision = 'ALLOW' | 'REJECT'
-
 const bucketForRuns = (runs: number): PredictionBucket =>
   runs <= 5
     ? 'RUNS_0_5'
@@ -104,14 +102,24 @@ async function moderateText(text: string): Promise<boolean> {
   if (!env.GROQ_API_KEY) {
     // Fail closed in production; local fallback keeps development usable.
     if (env.NODE_ENV === 'production') {
-      throw new ApiError(503, 'MODERATION_UNAVAILABLE', 'Chat moderation is not configured')
+      throw new ApiError(
+        503,
+        'MODERATION_UNAVAILABLE',
+        'Chat moderation is not configured',
+      )
     }
+
     return !/\b(idiot|moron|stupid|fuck\w*|shit\w*|racist\w*)\b/i.test(text)
   }
+
   try {
     return (await getAiProvider().moderateChat(text)) === 'ALLOW'
   } catch {
-    throw new ApiError(503, 'MODERATION_UNAVAILABLE', 'Chat moderation is temporarily unavailable')
+    throw new ApiError(
+      503,
+      'MODERATION_UNAVAILABLE',
+      'Chat moderation is temporarily unavailable',
+    )
   }
 }
 
@@ -127,6 +135,16 @@ export async function createPrediction(
   try {
     return await prisma.$transaction(
       async (tx) => {
+        // Verify the isolation actually used by this interactive transaction.
+        const isolation = await tx.$queryRaw<
+          Array<{ transaction_isolation: string }>
+        >`SHOW transaction_isolation`
+        console.info(
+          '[Prediction transaction isolation]',
+          isolation[0]?.transaction_isolation ?? 'unknown',
+        )
+
+        // Keep the eligibility check on the same row lock as the simulator.
         const matches = await tx.$queryRaw<
           Array<{
             id: string
@@ -164,6 +182,18 @@ export async function createPrediction(
         }
 
         const expectedOver = Math.floor(match.legalBalls / 6) + 1
+
+        // Temporary diagnostic: shows why a prediction is rejected.
+        console.info('[Prediction eligibility]', {
+          matchId,
+          status: match.status,
+          requestedInnings: input.innings,
+          currentInnings: match.currentInnings,
+          requestedOver: input.over,
+          expectedOver,
+          legalBalls: match.legalBalls,
+          isOverBoundary: match.legalBalls % 6 === 0,
+        })
 
         if (
           input.over !== expectedOver ||
@@ -204,7 +234,10 @@ export async function createPrediction(
         })
       },
       {
-        isolationLevel: 'Serializable',
+        // The row lock protects prediction eligibility checks.
+        // ReadCommitted avoids unnecessary serializable conflicts
+        // with the live simulator.
+        isolationLevel: 'ReadCommitted',
         maxWait: 10_000,
         timeout: 15_000,
       },

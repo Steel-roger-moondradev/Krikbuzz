@@ -1,4 +1,3 @@
-
 import type { ErrorRequestHandler, RequestHandler } from 'express'
 
 export class ApiError extends Error {
@@ -24,7 +23,7 @@ export const notFoundHandler: RequestHandler = (req, _res, next) => {
 
 export const errorHandler: ErrorRequestHandler = (
   error,
-  _req,
+  req,
   res,
   _next,
 ) => {
@@ -38,6 +37,18 @@ export const errorHandler: ErrorRequestHandler = (
     })
     return
   }
+
+  console.error('[HTTP Error]', {
+    method: req.method,
+    path: req.originalUrl,
+    name: error instanceof Error ? error.name : 'UnknownError',
+    message: error instanceof Error ? error.message : String(error),
+    code:
+      typeof error === 'object' && error !== null && 'code' in error
+        ? error.code
+        : undefined,
+    stack: error instanceof Error ? error.stack : undefined,
+  })
 
   res.status(500).json({
     success: false,
