@@ -13,7 +13,7 @@ async function main(): Promise<void> {
         throw new Error('Demo match not found. Run the Prisma seed first.')
       }
 
-      // Clear demo-only match activity so sequence numbers restart cleanly.
+      // Clear demo commentary and community activity.
       await tx.commentary.deleteMany({
         where: { matchId: 'demo' },
       })
@@ -26,10 +26,25 @@ async function main(): Promise<void> {
         where: { matchId: 'demo' },
       })
 
+      // Remove summaries and persisted deliveries.
+      await tx.inningsSummary.deleteMany({
+        where: { matchId: 'demo' },
+      })
+
       await tx.ball.deleteMany({
         where: { matchId: 'demo' },
       })
 
+      // Remove stale events so old deliveries are not published
+      // after the match sequence is reset.
+      await tx.outboxEvent.deleteMany({
+        where: {
+          aggregateType: 'Match',
+          aggregateId: 'demo',
+        },
+      })
+
+      // Restore the demo match to its initial state.
       await tx.match.update({
         where: { id: 'demo' },
         data: {

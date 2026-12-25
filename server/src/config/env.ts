@@ -9,7 +9,7 @@ const envSchema = z.object({
 
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
 
-  CLIENT_URL: z.url().default('http://localhost:5173'),
+  CLIENT_URL: z.string().default('http://localhost:5173'),
 
   DATABASE_URL: z.url(),
   DIRECT_URL: z.url(),
@@ -32,3 +32,15 @@ if (!result.success) {
 }
 
 export const env = result.data
+
+export const allowedClientOrigins = env.CLIENT_URL
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean)
+  .map((origin) => {
+    try {
+      return new URL(origin).origin
+    } catch {
+      throw new Error(`Invalid CLIENT_URL origin: ${origin}`)
+    }
+  })

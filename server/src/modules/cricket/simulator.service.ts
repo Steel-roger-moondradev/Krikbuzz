@@ -518,6 +518,7 @@ async function runSession(
   return 'STOPPED'
 }
 
+
 export function startDemoSimulator(): () => Promise<void> {
   if (simulatorStarted) return async () => undefined
 
@@ -562,12 +563,34 @@ export function startDemoSimulator(): () => Promise<void> {
           continue
         }
 
+        // Only an explicit server shutdown should terminate the supervisor.
+        if (sessionResult === 'STOPPED') {
+          break
+        }
+
+        // Keep polling after completion or while the match is not live.
+        // Once reset-demo changes the match back to LIVE, a new session
+        // will acquire the lease and resume from PostgreSQL.
         if (
           sessionResult === 'NOT_LIVE' ||
-          sessionResult === 'MATCH_COMPLETED' ||
-          sessionResult === 'STOPPED'
+          sessionResult === 'MATCH_COMPLETED'
         ) {
-          break
+          try {
+            await releaseLease(ownerId)
+          } catch (error) {
+            console.error(
+              '[Simulator] Lease release failed:',
+              error,
+            )
+          }
+
+          consecutiveFailures = 0
+
+          if (!stopped) {
+            await sleep(LEASE_BUSY_RETRY_MS)
+          }
+
+          continue
         }
 
         if (sessionResult === 'RETRY') {

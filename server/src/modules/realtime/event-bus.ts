@@ -1,3 +1,4 @@
+
 import { EventEmitter } from 'node:events'
 import Redis from 'ioredis'
 import { env } from '../../config/env.js'
@@ -26,66 +27,194 @@ export interface BallEvent {
     dismissedBatter: string | null
     createdAt: string
   }
-  score?: { runs: number; wickets: number; legalBalls: number }
+  score?: {
+    runs: number
+    wickets: number
+    legalBalls: number
+  }
   matchCompleted?: boolean
 }
 
-export interface ChatEvent { type: 'chat'; matchId: string; message: { id: string; userId: string; userName: string; text: string; createdAt: string } }
-export interface CommentaryEvent { type: 'commentary'; matchId: string; commentary: { id: string; content: string; model: string | null; createdAt: string; ball: { id: string; seq: number; innings: number; overNumber: number; totalRuns: number; isWicket: boolean; striker: string; bowler: string } | null } }
-export interface SummaryEvent { type: 'summary'; matchId: string; innings: number; highlights: string[] }
-export type MatchEvent = BallEvent | ChatEvent | CommentaryEvent | SummaryEvent
+export interface ChatEvent {
+  type: 'chat'
+  matchId: string
+  message: {
+    id: string
+    userId: string
+    userName: string
+    text: string
+    createdAt: string
+  }
+}
+
+export interface CommentaryEvent {
+  type: 'commentary'
+  matchId: string
+  commentary: {
+    id: string
+    content: string
+    model: string | null
+    createdAt: string
+    ball: {
+      id: string
+      seq: number
+      innings: number
+      overNumber: number
+      totalRuns: number
+      isWicket: boolean
+      striker: string
+      bowler: string
+    } | null
+  }
+}
+
+export interface SummaryEvent {
+  type: 'summary'
+  matchId: string
+  innings: number
+  highlights: string[]
+}
+
+export type MatchEvent =
+  | BallEvent
+  | ChatEvent
+  | CommentaryEvent
+  | SummaryEvent
 
 const CHANNEL = 'krikbuzz:match-events'
+
 const localBus = new EventEmitter()
 localBus.setMaxListeners(0)
 
 let publisher: Redis | null = null
 let subscriber: Redis | null = null
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isMatchEvent(value: unknown): value is MatchEvent {
+  if (!isRecord(value) || typeof value.matchId !== 'string') {
+    return false
+  }
+
+  switch (value.type) {
+    case 'ball':
+      return (
+        Number.isSafeInteger(value.seq) &&
+        (value.seq as number) > 0 &&
+        Number.isSafeInteger(value.innings) &&
+        isRecord(value.ball) &&
+        value.ball.seq === value.seq
+      )
+
+    case 'chat':
+      return isRecord(value.message)
+
+    case 'commentary':
+      return isRecord(value.commentary)
+
+    case 'summary':
+      return (
+        Number.isSafeInteger(value.innings) &&
+        Array.isArray(value.highlights) &&
+        value.highlights.every(
+          (highlight) => typeof highlight === 'string',
+        )
+      )
+
+    default:
+      return false
+  }
+}
+
 function dispatch(message: string): void {
   try {
-    const event = JSON.parse(message) as MatchEvent
-    if ((event.type === 'ball' || event.type === 'chat' || event.type === 'commentary' || event.type === 'summary') && typeof event.matchId === 'string') {
-      localBus.emit(event.matchId, event)
+    const parsed: unknown = JSON.parse(message)
+
+    if (!isMatchEvent(parsed)) {
+      console.error('[Realtime] Ignoring invalid Redis event')
+      return
     }
+
+    localBus.emit(parsed.matchId, parsed)
   } catch (error) {
     console.error('[Realtime] Ignoring malformed Redis event:', error)
   }
 }
 
 if (env.REDIS_URL) {
-  publisher = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null })
-  subscriber = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null })
-  publisher.on('error', (error) => console.error('[Redis publisher]', error.message))
-  subscriber.on('error', (error) => console.error('[Redis subscriber]', error.message))
-  subscriber.on('message', (_channel, message) => dispatch(message))
+  publisher = new Redis(env.REDIS_URL, {
+    maxRetriesPerRequest: null,
+  })
+
+  subscriber = new Redis(env.REDIS_URL, {
+    maxRetriesPerRequest: null,
+  })
+
+  publisher.on('error', (error) => {
+    console.error('[Redis publisher]', error.message)
+  })
+
+  subscriber.on('error', (error) => {
+    console.error('[Redis subscriber]', error.message)
+  })
+
+  subscriber.on('message', (_channel, message) => {
+    dispatch(message)
+  })
+
   void subscriber.subscribe(CHANNEL).catch((error: unknown) => {
     console.error('[Redis] Subscription failed:', error)
   })
 } else {
-  console.warn('[Realtime] REDIS_URL is not configured; using single-process event delivery.')
+  console.warn(
+    '[Realtime] REDIS_URL is not configured; using single-process event delivery.',
+  )
 }
 
-export async function publishMatchEvent(event: MatchEvent): Promise<void> {
+export async function publishMatchEvent(
+  event: MatchEvent,
+): Promise<void> {
+  if (!isMatchEvent(event)) {
+    throw new Error('Invalid match event')
+  }
+
   const message = JSON.stringify(event)
-  // Local delivery supports development without Redis. Redis extends delivery across instances.
-  if (publisher) await publisher.publish(CHANNEL, message)
-  else localBus.emit(event.matchId, event)
+
+  // Redis Pub/Sub distributes events to subscribers across instances.
+  // Without Redis, use the local event bus for single-process development.
+  if (publisher) {
+    await publisher.publish(CHANNEL, message)
+  } else {
+    localBus.emit(event.matchId, event)
+  }
 }
 
-export const publishBallEvent = publishMatchEvent;
+export const publishBallEvent = publishMatchEvent
 
 export function subscribeToMatch(
   matchId: string,
   listener: (event: MatchEvent) => void,
 ): () => void {
   localBus.on(matchId, listener)
-  return () => localBus.off(matchId, listener)
+
+  return () => {
+    localBus.off(matchId, listener)
+  }
 }
 
 export async function closeEventBus(): Promise<void> {
-  await Promise.all([
-    publisher?.quit().catch(() => undefined),
-    subscriber?.quit().catch(() => undefined),
-  ])
+  const clients = [publisher, subscriber].filter(
+    (client): client is Redis => client !== null,
+  )
+
+  publisher = null
+  subscriber = null
+
+  await Promise.all(
+    clients.map((client) =>
+      client.quit().catch(() => undefined),
+    ),
+  )
 }
