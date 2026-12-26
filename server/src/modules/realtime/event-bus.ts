@@ -1,6 +1,6 @@
 
 import { EventEmitter } from 'node:events'
-import Redis from 'ioredis'
+import {Redis} from 'ioredis'
 import { env } from '../../config/env.js'
 
 export interface BallEvent {
