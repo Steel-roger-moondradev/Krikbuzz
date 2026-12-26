@@ -1,5 +1,5 @@
 
-import {Redis} from 'ioredis'
+import { Redis } from 'ioredis'
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
 import { ApiError } from '../../middleware/error.middleware.js'
@@ -7,9 +7,15 @@ import { publishMatchEvent } from '../realtime/event-bus.js'
 import { getAiProvider } from '../ai/ai.provider.js'
 
 type PublicPredictionBucket = '0-5' | '6-10' | '11+'
-type DbPredictionBucket = 'RUNS_0_5' | 'RUNS_6_10' | 'RUNS_11_15' | 'RUNS_16_PLUS'
+type DbPredictionBucket =
+  | 'RUNS_0_5'
+  | 'RUNS_6_10'
+  | 'RUNS_11_15'
+  | 'RUNS_16_PLUS'
 
-const toDbBucket = (bucket: PublicPredictionBucket): DbPredictionBucket => {
+const toDbBucket = (
+  bucket: PublicPredictionBucket,
+): DbPredictionBucket => {
   if (bucket === '0-5') return 'RUNS_0_5'
   if (bucket === '6-10') return 'RUNS_6_10'
   return 'RUNS_11_15'
@@ -18,14 +24,25 @@ const toDbBucket = (bucket: PublicPredictionBucket): DbPredictionBucket => {
 const bucketIndex = (bucket: DbPredictionBucket): number => {
   if (bucket === 'RUNS_0_5') return 0
   if (bucket === 'RUNS_6_10') return 1
-  return 2 // RUNS_11_15 and legacy RUNS_16_PLUS both mean 11+
+  return 2
 }
 
 const bucketForRuns = (runs: number): DbPredictionBucket =>
-  runs <= 5 ? 'RUNS_0_5' : runs <= 10 ? 'RUNS_6_10' : 'RUNS_11_15'
+  runs <= 5
+    ? 'RUNS_0_5'
+    : runs <= 10
+      ? 'RUNS_6_10'
+      : 'RUNS_11_15'
 
-const pointsFor = (predicted: DbPredictionBucket, actualRuns: number): number => {
-  const distance = Math.abs(bucketIndex(predicted) - bucketIndex(bucketForRuns(actualRuns)))
+const pointsFor = (
+  predicted: DbPredictionBucket,
+  actualRuns: number,
+): number => {
+  const distance = Math.abs(
+    bucketIndex(predicted) -
+      bucketIndex(bucketForRuns(actualRuns)),
+  )
+
   return distance === 0 ? 10 : distance === 1 ? 3 : 0
 }
 
@@ -46,7 +63,9 @@ if (env.REDIS_URL) {
 
 const localWindows = new Map<string, number[]>()
 
-async function enforceChatRateLimit(userId: string): Promise<void> {
+async function enforceChatRateLimit(
+  userId: string,
+): Promise<void> {
   const key = `krikbuzz:chat:${userId}`
 
   if (env.REDIS_URL && rateRedis?.status !== 'ready') {
@@ -87,6 +106,7 @@ async function enforceChatRateLimit(userId: string): Promise<void> {
   }
 
   const now = Date.now()
+
   const recent = (localWindows.get(key) ?? []).filter(
     (time) => now - time < 10_000,
   )
@@ -105,7 +125,6 @@ async function enforceChatRateLimit(userId: string): Promise<void> {
 
 async function moderateText(text: string): Promise<boolean> {
   if (!env.GROQ_API_KEY) {
-    // Fail closed in production; local fallback keeps development usable.
     if (env.NODE_ENV === 'production') {
       throw new ApiError(
         503,
@@ -114,7 +133,9 @@ async function moderateText(text: string): Promise<boolean> {
       )
     }
 
-    return !/\b(idiot|moron|stupid|fuck\w*|shit\w*|racist\w*)\b/i.test(text)
+    return !/\b(idiot|moron|stupid|fuck\w*|shit\w*|racist\w*)\b/i.test(
+      text,
+    )
   }
 
   try {
@@ -140,16 +161,17 @@ export async function createPrediction(
   try {
     return await prisma.$transaction(
       async (tx) => {
-        // Verify the isolation actually used by this interactive transaction.
         const isolation = await tx.$queryRaw<
           Array<{ transaction_isolation: string }>
         >`SHOW transaction_isolation`
+
         console.info(
           '[Prediction transaction isolation]',
           isolation[0]?.transaction_isolation ?? 'unknown',
         )
 
-        // Keep the eligibility check on the same row lock as the simulator.
+        // Lock the match row to coordinate prediction eligibility
+        // with the live simulator.
         const matches = await tx.$queryRaw<
           Array<{
             id: string
@@ -167,7 +189,11 @@ export async function createPrediction(
         const match = matches[0]
 
         if (!match) {
-          throw new ApiError(404, 'MATCH_NOT_FOUND', 'Match not found')
+          throw new ApiError(
+            404,
+            'MATCH_NOT_FOUND',
+            'Match not found',
+          )
         }
 
         if (match.status !== 'LIVE') {
@@ -186,9 +212,20 @@ export async function createPrediction(
           )
         }
 
-        const expectedOver = Math.floor(match.legalBalls / 6) + 1
+        // IMPORTANT:
+        // Predictions always target the upcoming over.
+        //
+        // legalBalls = 0  -> Over 1
+        // legalBalls = 1  -> Over 2
+        // legalBalls = 5  -> Over 2
+        // legalBalls = 6  -> Over 2
+        // legalBalls = 8  -> Over 3
+        // legalBalls = 12 -> Over 3
+        //
+        // Wides and no-balls do not increment legalBalls.
+        const expectedOver =
+          Math.ceil(match.legalBalls / 6) + 1
 
-        // Temporary diagnostic: shows why a prediction is rejected.
         console.info('[Prediction eligibility]', {
           matchId,
           status: match.status,
@@ -197,27 +234,27 @@ export async function createPrediction(
           requestedOver: input.over,
           expectedOver,
           legalBalls: match.legalBalls,
-          isOverBoundary: match.legalBalls % 6 === 0,
         })
 
-        if (
-          input.over !== expectedOver ||
-          match.legalBalls % 6 !== 0
-        ) {
+        if (input.over !== expectedOver) {
           throw new ApiError(
             409,
             'PREDICTION_LOCKED',
-            'Predictions close when an over begins',
+            `Predictions are currently open for upcoming over ${expectedOver}`,
           )
         }
 
+        // Never accept a prediction if the first delivery
+        // of the target over has already been recorded.
         const existingBall = await tx.ball.findFirst({
           where: {
             matchId,
             innings: input.innings,
             overNumber: input.over,
           },
-          select: { id: true },
+          select: {
+            id: true,
+          },
         })
 
         if (existingBall) {
@@ -228,6 +265,8 @@ export async function createPrediction(
           )
         }
 
+        // Database uniqueness constraints still protect against
+        // duplicate predictions by the same user.
         return tx.prediction.create({
           data: {
             userId,
@@ -239,9 +278,6 @@ export async function createPrediction(
         })
       },
       {
-        // The row lock protects prediction eligibility checks.
-        // ReadCommitted avoids unnecessary serializable conflicts
-        // with the live simulator.
         isolationLevel: 'ReadCommitted',
         maxWait: 10_000,
         timeout: 15_000,
@@ -276,7 +312,11 @@ export async function getLeaderboard(matchId: string) {
   })
 
   if (!match) {
-    throw new ApiError(404, 'MATCH_NOT_FOUND', 'Match not found')
+    throw new ApiError(
+      404,
+      'MATCH_NOT_FOUND',
+      'Match not found',
+    )
   }
 
   const rows = await prisma.prediction.groupBy({
@@ -320,7 +360,11 @@ export async function listChat(matchId: string) {
   })
 
   if (!match) {
-    throw new ApiError(404, 'MATCH_NOT_FOUND', 'Match not found')
+    throw new ApiError(
+      404,
+      'MATCH_NOT_FOUND',
+      'Match not found',
+    )
   }
 
   const messages = await prisma.chatMessage.findMany({
@@ -332,7 +376,10 @@ export async function listChat(matchId: string) {
     take: 50,
     include: {
       user: {
-        select: { id: true, name: true },
+        select: {
+          id: true,
+          name: true,
+        },
       },
     },
   })
@@ -357,7 +404,11 @@ export async function createChatMessage(
   })
 
   if (!match) {
-    throw new ApiError(404, 'MATCH_NOT_FOUND', 'Match not found')
+    throw new ApiError(
+      404,
+      'MATCH_NOT_FOUND',
+      'Match not found',
+    )
   }
 
   await enforceChatRateLimit(userId)
@@ -379,7 +430,9 @@ export async function createChatMessage(
     },
     include: {
       user: {
-        select: { name: true },
+        select: {
+          name: true,
+        },
       },
     },
   })
@@ -445,7 +498,10 @@ export async function resolveCompletedOver(
       prisma.prediction.update({
         where: { id: prediction.id },
         data: {
-          points: pointsFor(prediction.predictedBucket, runs),
+          points: pointsFor(
+            prediction.predictedBucket,
+            runs,
+          ),
           resolvedAt: new Date(),
         },
       }),
