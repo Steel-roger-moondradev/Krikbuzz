@@ -19,6 +19,15 @@ interface ConnectionContext {
   since: number
 }
 
+type ReplayBallEvent = BallEvent & {
+  deliveryMode: 'replay'
+}
+
+type LiveBallEvent = BallEvent & {
+  deliveryMode: 'live'
+  sentAt: string
+}
+
 function send(socket: WebSocket, value: unknown): void {
   if (socket.readyState !== WebSocket.OPEN) return
 
@@ -50,7 +59,7 @@ function replayEvent(
     dismissedBatter: string | null
     createdAt: Date
   },
-): BallEvent {
+): ReplayBallEvent {
   return {
     type: 'ball',
     matchId,
@@ -60,6 +69,15 @@ function replayEvent(
       ...ball,
       createdAt: ball.createdAt.toISOString(),
     },
+    deliveryMode: 'replay',
+  }
+}
+
+function liveEvent(event: BallEvent): LiveBallEvent {
+  return {
+    ...event,
+    deliveryMode: 'live',
+    sentAt: new Date().toISOString(),
   }
 }
 
@@ -122,7 +140,6 @@ export function attachWebSocketServer(
 
   server.on('upgrade', handleUpgrade)
 
-  // Detect dead or half-open WebSocket connections.
   const heartbeatTimer = setInterval(() => {
     for (const client of wss.clients) {
       if (client.readyState !== WebSocket.OPEN) continue
@@ -167,6 +184,8 @@ export function attachWebSocketServer(
       heartbeatState.set(webSocket, true)
     })
 
+    let unsubscribe = () => {}
+
     const cleanup = () => {
       if (closed) return
 
@@ -175,7 +194,7 @@ export function attachWebSocketServer(
       heartbeatState.delete(webSocket)
     }
 
-    const unsubscribe = subscribeToMatch(
+    unsubscribe = subscribeToMatch(
       matchId,
       (event: MatchEvent) => {
         if (closed) return
@@ -196,11 +215,8 @@ export function attachWebSocketServer(
           return
         }
 
-        // Keep live ball events in sequence order.
         orderedBuffer?.push(event)
 
-        // A missing sequence means the client could receive an
-        // incomplete feed. Close so the client can reconnect and replay.
         if (orderedBuffer?.hasGap) {
           console.warn(
             `[WebSocket] Sequence gap for match ${matchId}; ` +
@@ -264,6 +280,7 @@ export function attachWebSocketServer(
             if (closed) break
             if (ball.seq <= cursor) continue
 
+            // Historical events are explicitly classified as replay.
             send(webSocket, replayEvent(matchId, ball))
             cursor = ball.seq
           }
@@ -282,7 +299,9 @@ export function attachWebSocketServer(
             if (closed) return
 
             cursor = event.seq
-            send(webSocket, event)
+
+            // Live events receive a server timestamp at send time.
+            send(webSocket, liveEvent(event))
           },
         )
 
@@ -297,7 +316,6 @@ export function attachWebSocketServer(
 
         if (closed) return
 
-        // Do not announce readiness if replay left a sequence gap.
         if (orderedBuffer.hasGap) {
           console.warn(
             `[WebSocket] Replay incomplete for match ${matchId}; ` +
