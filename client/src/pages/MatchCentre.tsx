@@ -484,6 +484,7 @@ function MatchCentre() {
     match &&
       !predictionSubmitted &&
       match.status === 'LIVE' &&
+      !match.simulatorPaused &&
       !balls.some(
         (ball) =>
           ball.innings === match.currentInnings &&

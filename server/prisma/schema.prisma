@@ -99,6 +99,7 @@ model Match {
   chatMessages            ChatMessage[]
   commentaries            Commentary[]
   inningsSummaries        InningsSummary[]
+  simulatorPaused         Boolean     @default(true)
   simulatorLeaseId        String?
   simulatorLeaseExpiresAt DateTime?
 

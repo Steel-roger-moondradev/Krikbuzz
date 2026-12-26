@@ -14,6 +14,7 @@ export interface Match {
   teamBShort: string
   venue: string | null
   status: MatchStatus
+  simulatorPaused?: boolean
   startTime: string
   currentInnings: number
   runs: number

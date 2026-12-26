@@ -26,6 +26,7 @@ function formatMatchDate(date: string): string {
 
 function MatchCard({ match }: { match: Match }) {
   const isLive = match.status === 'LIVE'
+  const isPaused = isLive && match.simulatorPaused === true
 
   return (
     <article className="rounded-xl border border-slate-800 bg-slate-900 p-5 transition hover:border-slate-700">
@@ -36,17 +37,19 @@ function MatchCard({ match }: { match: Match }) {
 
         <span
           className={`rounded-full px-3 py-1 text-xs font-semibold ${
-            isLive
+            isLive && !isPaused
               ? 'bg-red-500/10 text-red-400'
+              : isPaused
+                ? 'bg-amber-500/10 text-amber-300'
               : match.status === 'COMPLETED'
                 ? 'bg-slate-700 text-slate-300'
                 : 'bg-amber-500/10 text-amber-400'
           }`}
         >
-          {isLive && (
+          {isLive && !isPaused && (
             <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-red-400" />
           )}
-          {match.status}
+          {isPaused ? 'PAUSED' : match.status}
         </span>
       </div>
 
@@ -139,6 +142,12 @@ function Dashboard() {
                     {user.name}
                   </span>
                 </span>
+
+                {user.role === 'ADMIN' && (
+                  <Link to="/admin" className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400">
+                    Admin Console
+                  </Link>
+                )}
 
                 <button
                   type="button"

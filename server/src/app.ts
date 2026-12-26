@@ -9,6 +9,7 @@ import authRouter from './modules/auth/auth.routes.js'
 import matchRouter from './modules/matches/match.routes.js'
 import communityRouter from './modules/community/community.routes.js'
 import aiRouter from './modules/ai/ai.routes.js'
+import adminRouter from './modules/admin/admin.routes.js'
 
 const app = express()
 
@@ -29,6 +30,7 @@ app.use(pinoHttp())
 
 app.use('/api/health', healthRouter)
 app.use('/api/auth', authRouter)
+app.use('/api/admin', adminRouter)
 app.use('/api/matches', communityRouter)
 app.use('/api/matches', matchRouter)
 app.use('/api/matches', aiRouter)

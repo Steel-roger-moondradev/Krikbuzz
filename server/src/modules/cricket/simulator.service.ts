@@ -18,7 +18,7 @@ import type { BattingState } from './simulator.engine.js'
 import type { DeliveryInput } from './scoring.types.js'
 
 const MATCH_ID = 'demo'
-const TICK_INTERVAL_MS = 2_350
+const TICK_INTERVAL_MS = 3_000
 const LEASE_DURATION_MS = 10_000
 const RETRY_BASE_DELAY_MS = 1_000
 const RETRY_MAX_DELAY_MS = 10_000
@@ -90,16 +90,17 @@ function initialBattingState(innings: number): BattingState {
 async function acquireLease(ownerId: string): Promise<LeaseResult> {
   const match = await prisma.match.findUnique({
     where: { id: MATCH_ID },
-    select: { status: true },
+    select: { status: true, simulatorPaused: true },
   })
 
-  if (!match || match.status !== 'LIVE') return 'NOT_LIVE'
+  if (!match || match.status !== 'LIVE' || match.simulatorPaused) return 'NOT_LIVE'
 
   const now = new Date()
   const result = await prisma.match.updateMany({
     where: {
       id: MATCH_ID,
       status: 'LIVE',
+      simulatorPaused: false,
       OR: [
         { simulatorLeaseId: ownerId },
         { simulatorLeaseId: null },
@@ -130,6 +131,7 @@ async function recoverSimulatorState(): Promise<SimulatorState | null> {
         where: { id: MATCH_ID },
         select: {
           status: true,
+          simulatorPaused: true,
           currentInnings: true,
           runs: true,
           wickets: true,
@@ -140,7 +142,7 @@ async function recoverSimulatorState(): Promise<SimulatorState | null> {
         },
       })
 
-      if (!match || match.status !== 'LIVE') return null
+      if (!match || match.status !== 'LIVE' || match.simulatorPaused) return null
 
       const innings = match.currentInnings
       const battingLineup = lineupForInnings(innings)
@@ -261,6 +263,7 @@ async function persistDelivery(
         where: {
           id: MATCH_ID,
           status: 'LIVE',
+          simulatorPaused: false,
           simulatorLeaseId: ownerId,
           simulatorLeaseExpiresAt: { gt: now },
         },
@@ -436,9 +439,12 @@ async function runSession(
   const state = await recoverSimulatorState()
   if (!state) return 'NOT_LIVE'
 
-  let nextDeliveryAt = performance.now()
+  let nextDeliveryAt = performance.now() + TICK_INTERVAL_MS
 
   while (!isStopped()) {
+    const waitMs = nextDeliveryAt - performance.now()
+    if (waitMs > 0) await sleep(waitMs)
+    if (isStopped()) return 'STOPPED'
     if (
       state.wickets >= 10 ||
       state.legalBalls >= MAX_LEGAL_BALLS ||
@@ -507,14 +513,12 @@ async function runSession(
       return 'MATCH_COMPLETED'
     }
 
+    // Keep a 3-second start-to-start cadence when persistence is fast. If a
+    // database operation overruns the deadline, schedule from completion
+    // instead of catching up with a burst of immediately repeated deliveries.
     nextDeliveryAt += TICK_INTERVAL_MS
-
-    const delay = nextDeliveryAt - performance.now()
-
-    if (delay > 0) {
-      await sleep(delay)
-    } else {
-      nextDeliveryAt = performance.now()
+    if (nextDeliveryAt < performance.now()) {
+      nextDeliveryAt = performance.now() + TICK_INTERVAL_MS
     }
   }
 

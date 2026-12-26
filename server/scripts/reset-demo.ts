@@ -13,6 +13,17 @@ async function main(): Promise<void> {
         throw new Error('Demo match not found. Run the Prisma seed first.')
       }
 
+      // Pause and revoke the lease while holding the match row lock so no
+      // concurrent simulator tick can recreate a ball during reset.
+      await tx.match.update({
+        where: { id: 'demo' },
+        data: {
+          simulatorPaused: true,
+          simulatorLeaseId: null,
+          simulatorLeaseExpiresAt: null,
+        },
+      })
+
       // Clear demo commentary and community activity.
       await tx.commentary.deleteMany({
         where: { matchId: 'demo' },
@@ -49,6 +60,7 @@ async function main(): Promise<void> {
         where: { id: 'demo' },
         data: {
           status: 'LIVE',
+          simulatorPaused: true,
           currentInnings: 1,
           runs: 0,
           wickets: 0,

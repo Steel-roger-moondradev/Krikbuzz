@@ -67,3 +67,19 @@ export default defineConfig([
   },
 ])
 ```
+
+
+## Demo simulator administration
+
+The demo simulator is paused by default after this update. Sign up or use an existing account, then grant that account the `ADMIN` role from the server workspace:
+
+```bash
+npm run db:migrate --workspace=server
+npm run admin:promote --workspace=server -- user@example.com
+```
+
+Log out and log back in. An **Admin Console** link appears on the dashboard. Admins can start/resume, pause, and reset the demo match. Reset clears demo balls, predictions, chat messages, commentary, innings summaries, and pending match outbox events; it leaves the match at 0/0 in a paused state. Press **Start / Resume** to begin again.
+
+Only authenticated `ADMIN` users can call `/api/admin/demo` control endpoints. Public match viewing, fan predictions, and fan chat remain separate from simulator control.
+
+The simulator waits 3 seconds before its first delivery and uses a 3-second start-to-start cadence when database writes complete within the interval. If a write takes longer, the next delivery is delayed by a full interval rather than producing catch-up bursts.
