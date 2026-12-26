@@ -6,23 +6,28 @@ import { ApiError } from '../../middleware/error.middleware.js'
 import { publishMatchEvent } from '../realtime/event-bus.js'
 import { getAiProvider } from '../ai/ai.provider.js'
 
-type PredictionBucket =
-  | 'RUNS_0_5'
-  | 'RUNS_6_10'
-  | 'RUNS_11_15'
-  | 'RUNS_16_PLUS'
+type PublicPredictionBucket = '0-5' | '6-10' | '11+'
+type DbPredictionBucket = 'RUNS_0_5' | 'RUNS_6_10' | 'RUNS_11_15' | 'RUNS_16_PLUS'
 
-const bucketForRuns = (runs: number): PredictionBucket =>
-  runs <= 5
-    ? 'RUNS_0_5'
-    : runs <= 10
-      ? 'RUNS_6_10'
-      : runs <= 15
-        ? 'RUNS_11_15'
-        : 'RUNS_16_PLUS'
+const toDbBucket = (bucket: PublicPredictionBucket): DbPredictionBucket => {
+  if (bucket === '0-5') return 'RUNS_0_5'
+  if (bucket === '6-10') return 'RUNS_6_10'
+  return 'RUNS_11_15'
+}
 
-const pointsFor = (predicted: PredictionBucket, actual: number) =>
-  predicted === bucketForRuns(actual) ? 10 : 0
+const bucketIndex = (bucket: DbPredictionBucket): number => {
+  if (bucket === 'RUNS_0_5') return 0
+  if (bucket === 'RUNS_6_10') return 1
+  return 2 // RUNS_11_15 and legacy RUNS_16_PLUS both mean 11+
+}
+
+const bucketForRuns = (runs: number): DbPredictionBucket =>
+  runs <= 5 ? 'RUNS_0_5' : runs <= 10 ? 'RUNS_6_10' : 'RUNS_11_15'
+
+const pointsFor = (predicted: DbPredictionBucket, actualRuns: number): number => {
+  const distance = Math.abs(bucketIndex(predicted) - bucketIndex(bucketForRuns(actualRuns)))
+  return distance === 0 ? 10 : distance === 1 ? 3 : 0
+}
 
 let rateRedis: Redis | null = null
 
@@ -129,7 +134,7 @@ export async function createPrediction(
   input: {
     innings: number
     over: number
-    bucket: PredictionBucket
+    bucket: PublicPredictionBucket
   },
 ) {
   try {
@@ -229,7 +234,7 @@ export async function createPrediction(
             matchId,
             innings: input.innings,
             overNumber: input.over,
-            predictedBucket: input.bucket,
+            predictedBucket: toDbBucket(input.bucket),
           },
         })
       },

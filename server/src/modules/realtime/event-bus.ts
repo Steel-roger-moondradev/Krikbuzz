@@ -88,6 +88,7 @@ localBus.setMaxListeners(0)
 
 let publisher: Redis | null = null
 let subscriber: Redis | null = null
+let subscriptionReady: Promise<void> = Promise.resolve()
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -164,13 +165,20 @@ if (env.REDIS_URL) {
     dispatch(message)
   })
 
-  void subscriber.subscribe(CHANNEL).catch((error: unknown) => {
+  subscriptionReady = subscriber.subscribe(CHANNEL).then(() => {
+    console.log('[Redis] Match event subscription ready')
+  }).catch((error: unknown) => {
     console.error('[Redis] Subscription failed:', error)
+    throw error
   })
 } else {
   console.warn(
     '[Realtime] REDIS_URL is not configured; using single-process event delivery.',
   )
+}
+
+export async function waitForEventBusReady(): Promise<void> {
+  await subscriptionReady
 }
 
 export async function publishMatchEvent(

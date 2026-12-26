@@ -46,15 +46,18 @@ function Signup() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-950 p-6 text-white">
-      <section className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8">
-        <h1 className="text-2xl font-bold">Create your account</h1>
-        <p className="mt-2 text-slate-400">Join Krikbuzz Live.</p>
+      <section className="auth-card w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8">
+        <Link to="/" className="auth-brand"><span className="brand-ball">K</span> KRIK<span className="brand-accent">BUZZ</span></Link>
+        <span className="auth-eyebrow">GET CLOSER TO THE GAME</span>
+        <h1 className="text-2xl font-bold">Join the action<span className="title-period">.</span></h1>
+        <p className="mt-2 text-slate-400">Create your Krikbuzz Live account.</p>
 
         <form onSubmit={handleSubmit} className="mt-8 space-y-4">
           <input
             type="text"
             value={name}
             onChange={(event) => setName(event.target.value)}
+            aria-label="Full name"
             placeholder="Full name"
             autoComplete="name"
             minLength={2}
@@ -67,6 +70,7 @@ function Signup() {
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
+            aria-label="Email address"
             placeholder="Email address"
             autoComplete="email"
             required
@@ -77,6 +81,7 @@ function Signup() {
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
+            aria-label="Password (minimum 8 characters)"
             placeholder="Password (minimum 8 characters)"
             autoComplete="new-password"
             minLength={8}
@@ -96,7 +101,7 @@ function Signup() {
             disabled={loading}
             className="w-full rounded-lg bg-emerald-500 p-3 font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading ? 'Creating account...' : 'Create Account'}
+            {loading ? 'Setting up your seat...' : <>Create your account <span aria-hidden="true">↗</span></>}
           </button>
         </form>
 

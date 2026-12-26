@@ -17,7 +17,7 @@ export const signupController: RequestHandler = async (req, res) => {
 
   const data = await signup(result.data)
 
-  res.status(201).json({ success: true, data })
+  res.status(201).json(data)
 }
 
 export const loginController: RequestHandler = async (req, res) => {
@@ -33,7 +33,7 @@ export const loginController: RequestHandler = async (req, res) => {
 
   const data = await login(result.data)
 
-  res.status(200).json({ success: true, data })
+  res.status(200).json(data)
 }
 
 export const getCurrentUserController: RequestHandler = (req, res) => {

@@ -73,10 +73,9 @@ const WS_URL =
   API_URL.replace(/^http/, 'ws').replace(/\/api\/?$/, '')
 
 const buckets: { value: PredictionBucket; label: string }[] = [
-  { value: 'RUNS_0_5', label: '0–5 runs' },
-  { value: 'RUNS_6_10', label: '6–10 runs' },
-  { value: 'RUNS_11_15', label: '11–15 runs' },
-  { value: 'RUNS_16_PLUS', label: '16+ runs' },
+  { value: '0-5', label: '0–5 runs' },
+  { value: '6-10', label: '6–10 runs' },
+  { value: '11+', label: '11+ runs' },
 ]
 
 function formatOvers(legalBalls: number) {

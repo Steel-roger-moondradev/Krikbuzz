@@ -327,13 +327,16 @@ async function persistDelivery(
           select: { totalRuns: true },
         })
         const overRuns = overBalls.reduce((sum, item) => sum + item.totalRuns, 0)
-        const bucket = overRuns <= 5 ? 'RUNS_0_5' : overRuns <= 10 ? 'RUNS_6_10' : overRuns <= 15 ? 'RUNS_11_15' : 'RUNS_16_PLUS'
+        const bucket = overRuns <= 5 ? 'RUNS_0_5' : overRuns <= 10 ? 'RUNS_6_10' : 'RUNS_11_15'
+        const bucketIndex = (value: string) => value === 'RUNS_0_5' ? 0 : value === 'RUNS_6_10' ? 1 : 2
         const predictions = await tx.prediction.findMany({
           where: { matchId: MATCH_ID, innings: state.innings, overNumber: result.overNumber, resolvedAt: null },
           select: { id: true, predictedBucket: true },
         })
         for (const prediction of predictions) {
-          await tx.prediction.update({ where: { id: prediction.id }, data: { points: prediction.predictedBucket === bucket ? 10 : 0, resolvedAt: now } })
+          const distance = Math.abs(bucketIndex(prediction.predictedBucket) - bucketIndex(bucket))
+          const points = distance === 0 ? 10 : distance === 1 ? 3 : 0
+          await tx.prediction.update({ where: { id: prediction.id }, data: { points, resolvedAt: now } })
         }
       }
 

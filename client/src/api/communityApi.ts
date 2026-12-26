@@ -1,5 +1,5 @@
 import api from './axios'
-export type PredictionBucket = 'RUNS_0_5' | 'RUNS_6_10' | 'RUNS_11_15' | 'RUNS_16_PLUS'
+export type PredictionBucket = '0-5' | '6-10' | '11+'
 export interface LeaderboardEntry { rank: number; userId: string; name: string; points: number; predictions: number }
 export interface ChatMessage { id: string; userId: string; userName: string; text: string; createdAt: string }
 export async function submitPrediction(matchId: string, input: { innings: number; over: number; bucket: PredictionBucket }) { const { data } = await api.post(`/matches/${matchId}/predictions`, input); return data.data }

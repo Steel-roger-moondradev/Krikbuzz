@@ -138,9 +138,27 @@ function buildPrompt(job: CommentaryJob): string {
   ].join('\n')
 }
 
-async function generateCommentary(job: CommentaryJob): Promise<string> {
+function deterministicCommentary(job: CommentaryJob): string {
+  const ball = job.ball
+  if (!ball) return 'Delivery details are unavailable.'
+  const delivery = ball.extraType !== 'NONE' ? `${ball.totalRuns} run(s), including ${ball.extraType.toLowerCase().replaceAll('_', ' ')}` : `${ball.totalRuns} run(s)`
+  if (ball.isWicket) {
+    return `Wicket: ${ball.dismissedBatter ?? ball.striker} was dismissed by ${ball.bowler}. ${delivery} on this delivery.`
+  }
+  if (ball.totalRuns === 0) return `${ball.bowler} to ${ball.striker}: no runs from the delivery.`
+  return `${ball.bowler} to ${ball.striker}: ${delivery}.`
+}
+
+async function generateCommentary(job: CommentaryJob): Promise<{ content: string; model: string }> {
   if (!job.ball) throw new Error('Commentary job has no associated ball')
-  return getAiProvider().generateCommentary(buildPrompt(job))
+  if (env.GROQ_API_KEY) {
+    try {
+      return { content: await getAiProvider().generateCommentary(buildPrompt(job)), model: env.GROQ_MODEL }
+    } catch (error) {
+      console.warn('[AI commentary] Provider failed; using deterministic fallback:', error instanceof Error ? error.message : 'unknown error')
+    }
+  }
+  return { content: deterministicCommentary(job), model: 'deterministic-fallback' }
 }
 
 async function processJob(job: CommentaryJob): Promise<void> {
@@ -154,7 +172,7 @@ async function processJob(job: CommentaryJob): Promise<void> {
   if (!lockTime) return
 
   try {
-    const content = await generateCommentary(job)
+    const generated = await generateCommentary(job)
 
     const result = await prisma.commentary.updateMany({
       where: {
@@ -163,8 +181,8 @@ async function processJob(job: CommentaryJob): Promise<void> {
         lockedAt: lockTime,
       },
       data: {
-        content,
-        model: env.GROQ_MODEL,
+        content: generated.content,
+        model: generated.model,
         status: 'COMPLETED',
         lockedAt: null,
         lastError: null,
@@ -251,13 +269,6 @@ async function workerLoop(): Promise<void> {
 
 export function startCommentaryWorker(): () => Promise<void> {
   if (running) return stopCommentaryWorker
-
-  if (!env.GROQ_API_KEY) {
-    console.warn(
-      '[AI commentary] Worker disabled: GROQ_API_KEY is not configured',
-    )
-    return async () => undefined
-  }
 
   running = true
   workerPromise = workerLoop()

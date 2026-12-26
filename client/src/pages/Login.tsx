@@ -44,15 +44,18 @@ function Login() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-950 p-6 text-white">
-      <section className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8">
-        <h1 className="text-2xl font-bold">Welcome back</h1>
-        <p className="mt-2 text-slate-400">Login to Krikbuzz Live.</p>
+      <section className="auth-card w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-8">
+        <Link to="/" className="auth-brand"><span className="brand-ball">K</span> KRIK<span className="brand-accent">BUZZ</span></Link>
+        <span className="auth-eyebrow">YOUR SEAT IS WAITING</span>
+        <h1 className="text-2xl font-bold">Welcome back<span className="title-period">.</span></h1>
+        <p className="mt-2 text-slate-400">Pick up where the action left off.</p>
 
         <form onSubmit={handleSubmit} className="mt-8 space-y-4">
           <input
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
+            aria-label="Email address"
             placeholder="Email address"
             autoComplete="email"
             required
@@ -63,6 +66,7 @@ function Login() {
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
+            aria-label="Password"
             placeholder="Password"
             autoComplete="current-password"
             required
@@ -80,7 +84,7 @@ function Login() {
             disabled={loading}
             className="w-full rounded-lg bg-emerald-500 p-3 font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading ? 'Logging in...' : 'Login'}
+            {loading ? 'Getting you in...' : <>Enter the match centre <span aria-hidden="true">↗</span></>}
           </button>
         </form>
 

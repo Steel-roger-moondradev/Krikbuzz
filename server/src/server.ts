@@ -3,7 +3,7 @@ import app from './app.js'
 import { env } from './config/env.js'
 import { disconnectDatabase } from './config/prisma.js'
 import { startDemoSimulator } from './modules/cricket/simulator.service.js'
-import { closeEventBus } from './modules/realtime/event-bus.js'
+import { closeEventBus, waitForEventBusReady } from './modules/realtime/event-bus.js'
 import { startOutboxPublisher } from './modules/realtime/outbox.publisher.js'
 import { attachWebSocketServer } from './modules/realtime/websocket.server.js'
 import { closeCommunityResources } from './modules/community/community.service.js'
@@ -18,19 +18,29 @@ let stopCommentaryWorker: (() => Promise<void>) | undefined
 let stopSummaryWorker: (() => Promise<void>) | undefined
 let shuttingDown = false
 
-server.listen(env.PORT, () => {
-  console.log(`Krikbuzz API running on port ${env.PORT}`)
-  console.log(`Environment: ${env.NODE_ENV}`)
+async function startServer(): Promise<void> {
+  // Do not accept traffic until this instance can receive Redis fan-out events.
+  await waitForEventBusReady()
 
-  stopWebSocket = attachWebSocketServer(server)
-  stopOutbox = startOutboxPublisher()
-  stopSimulator = startDemoSimulator()
-  stopCommentaryWorker = startCommentaryWorker()
-  stopSummaryWorker = startInningsSummaryWorker()
+  server.listen(env.PORT, () => {
+    console.log(`Krikbuzz API running on port ${env.PORT}`)
+    console.log(`Environment: ${env.NODE_ENV}`)
 
-  console.log('WebSocket server attached at /ws')
-  console.log('Outbox publisher started')
-  console.log('Demo cricket simulator started')
+    stopWebSocket = attachWebSocketServer(server)
+    stopOutbox = startOutboxPublisher()
+    stopSimulator = startDemoSimulator()
+    stopCommentaryWorker = startCommentaryWorker()
+    stopSummaryWorker = startInningsSummaryWorker()
+
+    console.log('WebSocket server attached at /ws')
+    console.log('Outbox publisher started')
+    console.log('Demo cricket simulator started')
+  })
+}
+
+void startServer().catch((error) => {
+  console.error('[Startup] Unable to initialize realtime event bus:', error)
+  process.exitCode = 1
 })
 
 async function shutdown(signal: string): Promise<void> {

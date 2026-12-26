@@ -75,8 +75,5 @@ export const getBallHistoryController: RequestHandler = async (
     query.data.limit,
   )
 
-  res.status(200).json({
-    success: true,
-    data,
-  })
+  res.status(200).json({ balls: data.balls })
 }
