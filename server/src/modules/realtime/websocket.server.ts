@@ -199,6 +199,14 @@ export function attachWebSocketServer(
       (event: MatchEvent) => {
         if (closed) return
 
+        if (event.type === 'reset') {
+          send(webSocket, event)
+          // The ball sequence is reset with the match. Force clients to replay
+          // from sequence zero rather than retaining the previous match cursor.
+          webSocket.close(4003, 'Match reset; replay from the beginning')
+          return
+        }
+
         if (
           event.type === 'chat' ||
           event.type === 'commentary' ||

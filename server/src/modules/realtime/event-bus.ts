@@ -75,11 +75,17 @@ export interface SummaryEvent {
   highlights: string[]
 }
 
+export interface MatchResetEvent {
+  type: 'reset'
+  matchId: string
+}
+
 export type MatchEvent =
   | BallEvent
   | ChatEvent
   | CommentaryEvent
   | SummaryEvent
+  | MatchResetEvent
 
 const CHANNEL = 'krikbuzz:match-events'
 
@@ -123,6 +129,9 @@ function isMatchEvent(value: unknown): value is MatchEvent {
           (highlight) => typeof highlight === 'string',
         )
       )
+
+    case 'reset':
+      return true
 
     default:
       return false

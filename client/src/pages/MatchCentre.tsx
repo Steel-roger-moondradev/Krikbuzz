@@ -38,7 +38,7 @@ interface Ball {
 }
 
 interface SocketMessage {
-  type: 'snapshot' | 'ball' | 'ready' | 'chat' | 'commentary' | 'summary'
+  type: 'snapshot' | 'ball' | 'ready' | 'chat' | 'commentary' | 'summary' | 'reset'
   match?: Match
   matchId?: string
   since?: number
@@ -433,6 +433,25 @@ const predictionMutation = useMutation({
         try {
           event = JSON.parse(String(message.data)) as SocketMessage
         } catch {
+          return
+        }
+
+        if (event.type === 'reset') {
+          // The server closes this socket immediately after the reset event.
+          // Reset the local replay cursor before reconnecting so sequence 1 of
+          // the new match is accepted instead of being discarded as stale.
+          lastSeq.current = 0
+          setBalls([])
+          setLiveMessages([])
+          setPredictionSubmitted(false)
+          setAiAnswer('')
+          setAiSupported(true)
+          setQuestion('')
+          queryClient.setQueryData(['commentary', matchId], [])
+          void queryClient.invalidateQueries({ queryKey: ['match', matchId] })
+          void queryClient.invalidateQueries({ queryKey: ['chat', matchId] })
+          void queryClient.invalidateQueries({ queryKey: ['leaderboard', matchId] })
+          void queryClient.invalidateQueries({ queryKey: ['innings-summaries', matchId] })
           return
         }
 

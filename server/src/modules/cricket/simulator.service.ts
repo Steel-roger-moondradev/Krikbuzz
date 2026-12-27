@@ -13,6 +13,7 @@ import {
   MAX_LEGAL_BALLS,
 } from './match-lifecycle.js'
 import { getSimulatorRetryDelay } from './simulator-retry.js'
+import { publishMatchEvent } from '../realtime/event-bus.js'
 
 import type { BattingState } from './simulator.engine.js'
 import type { DeliveryInput } from './scoring.types.js'
@@ -23,6 +24,8 @@ const LEASE_DURATION_MS = 10_000
 const RETRY_BASE_DELAY_MS = 1_000
 const RETRY_MAX_DELAY_MS = 10_000
 const LEASE_BUSY_RETRY_MS = 3_000
+const AUTO_RESTART_DELAY_MS = 5_000
+const AUTO_RESTART_LEASE_MS = 60_000
 
 const TRANSACTION_OPTIONS = {
   // The simulator and prediction service both update/lock the Match row.
@@ -121,6 +124,114 @@ async function releaseLease(ownerId: string): Promise<void> {
     where: { id: MATCH_ID, simulatorLeaseId: ownerId },
     data: { simulatorLeaseId: null, simulatorLeaseExpiresAt: null },
   })
+}
+
+/**
+ * Restart a completed demo match without changing its identity or AI settings.
+ * The match-row lease makes the reset single-owner across server instances.
+ * A paused match is deliberately never restarted automatically.
+ */
+async function autoRestartCompletedMatch(
+  ownerId: string,
+  isStopped: () => boolean,
+): Promise<boolean> {
+  const now = new Date()
+
+  // Claim only an unpaused completed match. An existing, unexpired lease owned
+  // by another process must be allowed to finish before this process retries.
+  const claim = await prisma.match.updateMany({
+    where: {
+      id: MATCH_ID,
+      status: 'COMPLETED',
+      simulatorPaused: false,
+      OR: [
+        { simulatorLeaseId: ownerId },
+        { simulatorLeaseId: null },
+        { simulatorLeaseExpiresAt: { lt: now } },
+      ],
+    },
+    data: {
+      simulatorLeaseId: ownerId,
+      simulatorLeaseExpiresAt: new Date(now.getTime() + AUTO_RESTART_LEASE_MS),
+    },
+  })
+
+  if (claim.count !== 1) return false
+
+  console.info(
+    `[Simulator] Match completed. Automatic restart in ${AUTO_RESTART_DELAY_MS}ms.`,
+  )
+  await sleep(AUTO_RESTART_DELAY_MS)
+
+  // Respect shutdown requests and an administrator pausing the simulator
+  // during the five-second presentation window.
+  if (isStopped()) return false
+
+  const restarted = await prisma.$transaction(
+    async (tx) => {
+      // This conditional update both locks the Match row and verifies that
+      // this process still owns the restart and that an admin has not paused.
+      const ownership = await tx.match.updateMany({
+        where: {
+          id: MATCH_ID,
+          status: 'COMPLETED',
+          simulatorPaused: false,
+          simulatorLeaseId: ownerId,
+        },
+        data: {
+          simulatorLeaseExpiresAt: new Date(
+            Date.now() + AUTO_RESTART_LEASE_MS,
+          ),
+        },
+      })
+
+      if (ownership.count !== 1) return false
+
+      // Preserve the established reset-demo cleanup order and scope.
+      await tx.commentary.deleteMany({ where: { matchId: MATCH_ID } })
+      await tx.chatMessage.deleteMany({ where: { matchId: MATCH_ID } })
+      await tx.prediction.deleteMany({ where: { matchId: MATCH_ID } })
+      await tx.inningsSummary.deleteMany({ where: { matchId: MATCH_ID } })
+      await tx.ball.deleteMany({ where: { matchId: MATCH_ID } })
+      await tx.outboxEvent.deleteMany({
+        where: { aggregateType: 'Match', aggregateId: MATCH_ID },
+      })
+
+      await tx.match.update({
+        where: { id: MATCH_ID },
+        data: {
+          status: 'LIVE',
+          simulatorPaused: false,
+          currentInnings: 1,
+          runs: 0,
+          wickets: 0,
+          legalBalls: 0,
+          target: null,
+          simulatorLeaseId: null,
+          simulatorLeaseExpiresAt: null,
+          // Intentionally preserve aiEnabled and all per-feature AI switches.
+        },
+      })
+
+      return true
+    },
+    TRANSACTION_OPTIONS,
+  )
+
+  if (restarted) {
+    console.info('[Simulator] Demo match automatically restarted: 0/0, innings 1.')
+
+    // Notify every WebSocket instance so connected clients clear their old
+    // sequence cursor and replay the new match from ball 1. A Redis outage must
+    // not roll back or block the already-committed database reset.
+    try {
+      await publishMatchEvent({ type: 'reset', matchId: MATCH_ID })
+    } catch (error) {
+      console.error('[Simulator] Match reset notification failed:', error)
+    }
+  }
+
+  return restarted
 }
 
 /** Rebuild state from PostgreSQL so retries never trust possibly stale memory. */
@@ -575,13 +686,20 @@ export function startDemoSimulator(): () => Promise<void> {
           break
         }
 
-        // Keep polling after completion or while the match is not live.
-        // Once reset-demo changes the match back to LIVE, a new session
-        // will acquire the lease and resume from PostgreSQL.
+        // A completed match may be observed either directly after its final
+        // delivery or later (for example, after this server process restarted).
+        // Check PostgreSQL in both cases so the supervisor never depends on an
+        // in-memory completion event to perform the automatic reset.
         if (
           sessionResult === 'NOT_LIVE' ||
           sessionResult === 'MATCH_COMPLETED'
         ) {
+          try {
+            await autoRestartCompletedMatch(ownerId, () => stopped)
+          } catch (error) {
+            console.error('[Simulator] Automatic match restart failed:', error)
+          }
+
           try {
             await releaseLease(ownerId)
           } catch (error) {
