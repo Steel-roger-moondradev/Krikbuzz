@@ -536,8 +536,8 @@ Potential future work, subject to project scope:
 
 **Dev Moondra**
 
-- GitHub: [Add GitHub profile URL]
-- LinkedIn: [Add LinkedIn profile URL]
+- GitHub: [Dev moondra](https://github.com/Steel-roger-moondradev)
+- LinkedIn: [Dev moondra](https://www.linkedin.com/in/dev002/)
 
 ---
 
