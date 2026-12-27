@@ -123,29 +123,30 @@ async function enforceChatRateLimit(
   localWindows.set(key, recent)
 }
 
-async function moderateText(text: string): Promise<boolean> {
-  if (!env.GROQ_API_KEY) {
-    if (env.NODE_ENV === 'production') {
-      throw new ApiError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation is not configured',
-      )
-    }
+function deterministicModerationReject(text: string): boolean {
+  const normalized = text.toLowerCase().replace(/\s+/g, ' ').trim()
+  const abusivePatterns = [
+    /\b(idiot|moron|stupid|loser|trash|dumbass)\b/i,
+    /\b(fuck|fucking|shit|bullshit|bitch|asshole)\b/i,
+    /\b(kill you|i will kill|go die|hope you die|rape)\b/i,
+    /\b(hate speech|racial slur)\b/i,
+  ]
+  const exposesPersonalInfo = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(text)
+    || /(?:\+?\d[\d .()-]{8,}\d)/.test(text)
+  return exposesPersonalInfo || abusivePatterns.some((pattern) => pattern.test(normalized))
+}
 
-    return !/\b(idiot|moron|stupid|fuck\w*|shit\w*|racist\w*)\b/i.test(
-      text,
-    )
+async function moderateText(text: string): Promise<boolean> {
+  if (!env.GROQ_CHAT_ASK_API_KEY) {
+    console.warn('[Chat moderation] Critical Groq account is not configured; deterministic moderation fallback used')
+    return !deterministicModerationReject(text)
   }
 
   try {
     return (await getAiProvider().moderateChat(text)) === 'ALLOW'
-  } catch {
-    throw new ApiError(
-      503,
-      'MODERATION_UNAVAILABLE',
-      'Chat moderation is temporarily unavailable',
-    )
+  } catch (error) {
+    console.warn('[Chat moderation] Provider unavailable; deterministic moderation fallback used:', error instanceof Error ? error.message : 'unknown error')
+    return !deterministicModerationReject(text)
   }
 }
 
@@ -400,7 +401,7 @@ export async function createChatMessage(
 ) {
   const match = await prisma.match.findUnique({
     where: { id: matchId },
-    select: { id: true },
+    select: { id: true, aiChatModerationEnabled: true },
   })
 
   if (!match) {
@@ -413,7 +414,8 @@ export async function createChatMessage(
 
   await enforceChatRateLimit(userId)
 
-  if (!(await moderateText(text))) {
+  // Chat is unmoderated only when its dedicated moderation toggle is OFF.
+  if (match.aiChatModerationEnabled && !(await moderateText(text))) {
     throw new ApiError(
       422,
       'CHAT_REJECTED',

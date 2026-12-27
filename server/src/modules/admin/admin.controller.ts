@@ -1,6 +1,8 @@
 import type { RequestHandler } from 'express'
 import { prisma } from '../../config/prisma.js'
 import { ApiError } from '../../middleware/error.middleware.js'
+import { z } from 'zod'
+import { isCriticalGroqConfigured, isOptionalGroqConfigured } from '../ai/ai.provider.js'
 
 const DEMO_ID = 'demo'
 
@@ -11,6 +13,7 @@ async function requireDemo() {
       id: true, title: true, status: true, simulatorPaused: true,
       currentInnings: true, runs: true, wickets: true, legalBalls: true,
       target: true, simulatorLeaseExpiresAt: true,
+      aiChatModerationEnabled: true, aiAskEnabled: true, aiCommentaryEnabled: true, aiInningsSummaryEnabled: true,
     },
   })
   if (!match) throw new ApiError(404, 'DEMO_NOT_FOUND', 'Demo match not found. Seed the database first.')
@@ -96,4 +99,39 @@ export const resetDemoController: RequestHandler = async (_req, res) => {
     data: await requireDemo(),
     message: 'Demo match reset to 0/0 and left paused. Press Start to begin.',
   })
+}
+
+const aiSettingsSchema = z.object({
+  aiChatModerationEnabled: z.boolean().optional(),
+  aiAskEnabled: z.boolean().optional(),
+  aiCommentaryEnabled: z.boolean().optional(),
+  aiInningsSummaryEnabled: z.boolean().optional(),
+}).refine((value) => Object.keys(value).length > 0, 'At least one AI setting is required')
+
+export const getAiSettingsController: RequestHandler = async (_req, res) => {
+  const match = await requireDemo()
+  res.json({ success: true, data: {
+    settings: {
+      aiChatModerationEnabled: match.aiChatModerationEnabled,
+      aiAskEnabled: match.aiAskEnabled,
+      aiCommentaryEnabled: match.aiCommentaryEnabled,
+      aiInningsSummaryEnabled: match.aiInningsSummaryEnabled,
+    },
+    providers: {
+      critical: { configured: isCriticalGroqConfigured(), features: ['chat moderation', 'Ask Match'] },
+      optional: { configured: isOptionalGroqConfigured(), features: ['ball commentary', 'innings summary'] },
+    },
+  } })
+}
+
+export const updateAiSettingsController: RequestHandler = async (req, res) => {
+  const parsed = aiSettingsSchema.safeParse(req.body)
+  if (!parsed.success) throw new ApiError(400, 'VALIDATION_ERROR', parsed.error.issues.map((issue) => issue.message).join(', '))
+  await requireDemo()
+  const updated = await prisma.match.update({
+    where: { id: DEMO_ID },
+    data: parsed.data,
+    select: { aiChatModerationEnabled: true, aiAskEnabled: true, aiCommentaryEnabled: true, aiInningsSummaryEnabled: true },
+  })
+  res.json({ success: true, data: updated, message: 'AI feature settings updated.' })
 }

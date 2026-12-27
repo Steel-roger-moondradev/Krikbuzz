@@ -25,6 +25,10 @@ export async function getMatches(
       venue: true,
       status: true,
       simulatorPaused: true,
+      aiChatModerationEnabled: true,
+      aiAskEnabled: true,
+      aiCommentaryEnabled: true,
+      aiInningsSummaryEnabled: true,
       startTime: true,
       currentInnings: true,
       runs: true,
@@ -48,6 +52,10 @@ export async function getMatchById(id: string) {
       venue: true,
       status: true,
       simulatorPaused: true,
+      aiChatModerationEnabled: true,
+      aiAskEnabled: true,
+      aiCommentaryEnabled: true,
+      aiInningsSummaryEnabled: true,
       startTime: true,
       currentInnings: true,
       runs: true,
@@ -102,3 +110,4 @@ export async function getBallHistory(
     hasMore,
   }
 }
+

@@ -95,6 +95,7 @@ export async function askMatch(matchId: string, question: string) {
       wickets: true,
       legalBalls: true,
       status: true,
+      aiAskEnabled: true,
     },
   })
 
@@ -338,10 +339,11 @@ export async function askMatch(matchId: string, question: string) {
   const deterministic = fallbackAnswer(classified.intent, facts)
 
   let answer = deterministic
-  let model = 'verified-facts-fallback'
+  let model = match.aiAskEnabled ? 'verified-facts-fallback' : 'ai-disabled-rule-based'
 
+  // Groq is called only while the shared match-level AI switch is ON.
   // Do not let the LLM override deterministic zero-wicket answers.
-  if (env.GROQ_API_KEY && facts.noWicketsYet !== true) {
+  if (match.aiAskEnabled && env.GROQ_CHAT_ASK_API_KEY && facts.noWicketsYet !== true) {
     try {
       answer = await getAiProvider().answerQuestion(question, {
         match: {
@@ -352,7 +354,7 @@ export async function askMatch(matchId: string, question: string) {
         facts,
       })
 
-      model = env.GROQ_MODEL
+      model = env.GROQ_CHAT_ASK_MODEL
     } catch {
       // Provider failure must not prevent a verified database response.
     }

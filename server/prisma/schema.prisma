@@ -100,6 +100,11 @@ model Match {
   commentaries            Commentary[]
   inningsSummaries        InningsSummary[]
   simulatorPaused         Boolean     @default(true)
+  aiEnabled               Boolean     @default(false) // Legacy global switch; retained for migration compatibility.
+  aiChatModerationEnabled Boolean     @default(true)
+  aiAskEnabled            Boolean     @default(true)
+  aiCommentaryEnabled     Boolean     @default(true)
+  aiInningsSummaryEnabled Boolean     @default(true)
   simulatorLeaseId        String?
   simulatorLeaseExpiresAt DateTime?
 

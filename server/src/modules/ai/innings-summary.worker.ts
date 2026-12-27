@@ -1,6 +1,6 @@
 import { env } from '../../config/env.js'
 import { prisma } from '../../config/prisma.js'
-import { getAiProvider } from './ai.provider.js'
+import { buildDeterministicHighlights, generateInningsSummary } from './ai.provider.js'
 import { publishMatchEvent } from '../realtime/event-bus.js'
 
 const POLL_MS = 1_500
@@ -62,11 +62,22 @@ async function processOne(): Promise<boolean> {
       topBatter: topBatter ? { name: topBatter[0], runs: topBatter[1] } : null,
       leadingWicketTaker: topBowler ? { name: topBowler[0], wickets: topBowler[1] } : null,
     }
-    const highlights = await getAiProvider().summarizeInnings(facts)
+    const match = await prisma.match.findUnique({
+      where: { id: candidate.matchId },
+      select: { aiInningsSummaryEnabled: true },
+    })
+    const aiEnabled = match?.aiInningsSummaryEnabled === true && Boolean(env.GROQ_COMMENTARY_SUMMARY_API_KEY)
+    const generated = aiEnabled
+      ? await generateInningsSummary(facts)
+      : {
+          highlights: buildDeterministicHighlights(facts),
+          model: 'deterministic-fallback',
+        }
+    const { highlights, model } = generated
     const saved = await prisma.$queryRaw<Array<{ id: string }>>`
       UPDATE "InningsSummary"
       SET highlights = ${JSON.stringify(highlights)}::jsonb,
-          status = 'COMPLETED', model = ${env.GROQ_MODEL}, "lockedAt" = NULL,
+          status = 'COMPLETED', model = ${model}, "lockedAt" = NULL,
           "lastError" = NULL, "updatedAt" = NOW()
       WHERE id = ${candidate.id} AND status = 'PROCESSING' AND "lockedAt" = ${lockTime}
       RETURNING id
@@ -91,7 +102,7 @@ async function processOne(): Promise<boolean> {
 
 export function startInningsSummaryWorker(): () => Promise<void> {
   if (running) return async () => undefined
-  if (!env.GROQ_API_KEY) console.warn('[AI summary] GROQ_API_KEY is not configured; deterministic highlights fallback is enabled')
+  if (!env.GROQ_COMMENTARY_SUMMARY_API_KEY) console.warn('[AI summary] Optional Groq account is not configured; deterministic highlights fallback is enabled')
   running = true
   runner = (async () => {
     while (running) {

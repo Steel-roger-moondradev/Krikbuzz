@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Radio, Wifi, Send, Trophy, Target } from 'lucide-react'
-import { fetchMatchById } from '../api/matchApi'
+import { ArrowLeft, Radio, Wifi, Send, Trophy, Target, Sparkles } from 'lucide-react'
+import { fetchMatchById, fetchPublicAiSettings, updatePublicAiSettings, type PublicAiSettings } from '../api/matchApi'
 import { askMatch, fetchCommentary, fetchInningsSummaries } from '../api/aiApi'
 import {
   fetchChat,
@@ -117,6 +117,44 @@ function estimateChaseProbability(match: Match): number | null {
   return Math.max(1, Math.min(99, Math.round(100 / (1 + Math.exp(-z)))))
 }
 
+
+type PublicAiToggleProps = {
+  title: string
+  description: string
+  reason: string
+  account: string
+  enabled: boolean
+  disabled: boolean
+  onToggle: () => void
+}
+
+function PublicAiToggle({ title, description, reason, account, enabled, disabled, onToggle }: PublicAiToggleProps) {
+  return (
+    <article className="rounded-xl border border-slate-700 bg-slate-950/70 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-semibold text-white">{title}</h3>
+          <span className="mt-1 inline-flex rounded-full bg-slate-800 px-2 py-1 text-[10px] text-slate-300">{account}</span>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={`${title} ${enabled ? 'on' : 'off'}`}
+          disabled={disabled}
+          onClick={onToggle}
+          className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-full border transition disabled:cursor-wait disabled:opacity-50 ${enabled ? 'border-emerald-400 bg-emerald-500/20' : 'border-slate-600 bg-slate-800'}`}
+        >
+          <span className={`h-5 w-5 rounded-full transition-transform ${enabled ? 'translate-x-7 bg-emerald-400' : 'translate-x-1 bg-slate-400'}`} />
+        </button>
+      </div>
+      <p className="mt-3 text-sm leading-5 text-slate-300">{description}</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500"><strong className="text-slate-400">Why this toggle exists:</strong> {reason}</p>
+      <p className={`mt-3 text-xs font-semibold ${enabled ? 'text-emerald-300' : 'text-amber-300'}`}>{enabled ? 'ON · LLM requests allowed when quota is available' : 'OFF · LLM requests stopped; local fallback remains where supported'}</p>
+    </article>
+  )
+}
+
 function MatchCentre() {
   const { matchId = '' } = useParams<{ matchId: string }>()
   const queryClient = useQueryClient()
@@ -138,6 +176,29 @@ function MatchCentre() {
     queryKey: ['match', matchId],
     queryFn: () => fetchMatchById(matchId),
     enabled: Boolean(matchId),
+    refetchInterval: 3_000,
+  })
+
+  const publicAiSettingsQuery = useQuery({
+    queryKey: ['public-ai-settings', matchId],
+    queryFn: () => fetchPublicAiSettings(matchId),
+    enabled: matchId === 'demo',
+    refetchInterval: 3_000,
+  })
+
+  const publicAiMutation = useMutation({
+    mutationFn: (settings: Partial<PublicAiSettings>) => updatePublicAiSettings(matchId, settings),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(
+        ['public-ai-settings', matchId],
+        (old: Awaited<ReturnType<typeof fetchPublicAiSettings>> | undefined) =>
+          old ? { ...old, settings: updated } : old,
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['match', matchId] }),
+        queryClient.invalidateQueries({ queryKey: ['public-ai-settings', matchId] }),
+      ])
+    },
   })
 
   const leaderboardQuery = useQuery({
@@ -567,6 +628,81 @@ function MatchCentre() {
               </div>
             </header>
 
+            {matchId === 'demo' && (
+              <section className="mt-6 rounded-2xl border border-violet-700/50 bg-violet-950/25 p-5 sm:p-6">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="text-violet-300" size={20} />
+                  <h2 className="text-lg font-bold sm:text-xl">Public AI Control Centre</h2>
+                  <span className="ml-auto rounded-full border border-violet-500/40 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-violet-200">Fans + Admin</span>
+                </div>
+                <p className="mt-3 text-sm leading-6 text-slate-200">
+                  These four switches demonstrate that Krikbuzz supports AI-powered chat moderation, match Q&amp;A, ball commentary and innings summaries. We expose the controls so interviewers and fans can test each capability. They also let us conserve the limited Groq API quota: switch a feature OFF when you are not demonstrating it, and the application avoids new Groq requests for that feature. The cricket simulator, score updates, predictions and WebSocket feed continue independently.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-emerald-800/60 bg-slate-950/60 p-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">Groq account 1 · critical</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-400">Shared quota for chat moderation and Ask Match.</p>
+                  </div>
+                  <div className="rounded-lg border border-sky-800/60 bg-slate-950/60 p-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-sky-300">Groq account 2 · optional</p>
+                    <p className="mt-1 text-xs leading-5 text-slate-400">Separate quota for ball commentary and innings summaries.</p>
+                  </div>
+                </div>
+                {publicAiSettingsQuery.isLoading && <p className="mt-4 text-sm text-slate-400">Loading shared AI settings...</p>}
+                {publicAiSettingsQuery.isError && <p role="alert" className="mt-4 text-sm text-red-300">Unable to load public AI controls. Refresh the match page or try again.</p>}
+                {publicAiSettingsQuery.data && (
+                  <>
+                    <div className="mt-4 grid gap-3 md:grid-cols-2">
+                      <PublicAiToggle
+                        title="Chat moderation"
+                        description="Checks submitted fan messages for abusive or unsafe content using Groq Account 1. When OFF, AI moderation is disabled and messages are not checked by the LLM."
+                        reason="Lets evaluators verify the moderation integration while allowing the demo to conserve Account 1 quota when moderation is not being demonstrated."
+                        account="Account 1 · Critical"
+                        enabled={publicAiSettingsQuery.data.settings.aiChatModerationEnabled}
+                        disabled={publicAiMutation.isPending}
+                        onToggle={() => publicAiMutation.mutate({ aiChatModerationEnabled: !publicAiSettingsQuery.data!.settings.aiChatModerationEnabled })}
+                      />
+                      <PublicAiToggle
+                        title="Ask Match"
+                        description="Uses Groq Account 1 to phrase answers from verified stored match facts. When OFF, supported questions use the deterministic rule-based answer path."
+                        reason="Demonstrates grounded LLM question answering without spending quota when an interviewer is not testing Q&A."
+                        account="Account 1 · Critical"
+                        enabled={publicAiSettingsQuery.data.settings.aiAskEnabled}
+                        disabled={publicAiMutation.isPending}
+                        onToggle={() => publicAiMutation.mutate({ aiAskEnabled: !publicAiSettingsQuery.data!.settings.aiAskEnabled })}
+                      />
+                      <PublicAiToggle
+                        title="Ball commentary"
+                        description="Requests Groq Account 2 commentary for each delivery when enabled and quota is available. When OFF or rate-limited, deterministic commentary is used for the delivery."
+                        reason="Ball commentary is high-frequency. This switch prevents repeated delivery events from exhausting the optional account's quota."
+                        account="Account 2 · Optional"
+                        enabled={publicAiSettingsQuery.data.settings.aiCommentaryEnabled}
+                        disabled={publicAiMutation.isPending}
+                        onToggle={() => publicAiMutation.mutate({ aiCommentaryEnabled: !publicAiSettingsQuery.data!.settings.aiCommentaryEnabled })}
+                      />
+                      <PublicAiToggle
+                        title="Innings summary"
+                        description="Requests three Groq-generated highlights when an innings ends. When OFF or unavailable, the application creates three statistical highlights locally."
+                        reason="Summaries are generated only at innings completion. Keep this OFF until you want to demonstrate it and conserve the optional account's quota."
+                        account="Account 2 · Optional"
+                        enabled={publicAiSettingsQuery.data.settings.aiInningsSummaryEnabled}
+                        disabled={publicAiMutation.isPending}
+                        onToggle={() => publicAiMutation.mutate({ aiInningsSummaryEnabled: !publicAiSettingsQuery.data!.settings.aiInningsSummaryEnabled })}
+                      />
+                    </div>
+                    <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
+                      <span className={`rounded-full px-3 py-1 ${publicAiSettingsQuery.data.providers.critical.configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>Account 1 key: {publicAiSettingsQuery.data.providers.critical.configured ? 'configured' : 'not configured'}</span>
+                      <span className={`rounded-full px-3 py-1 ${publicAiSettingsQuery.data.providers.optional.configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>Account 2 key: {publicAiSettingsQuery.data.providers.optional.configured ? 'configured' : 'not configured'}</span>
+                    </div>
+                  </>
+                )}
+                {publicAiMutation.isPending && <p className="mt-3 text-xs text-slate-400">Saving shared AI setting...</p>}
+                {publicAiMutation.isError && <p role="alert" className="mt-3 text-sm text-red-300">Unable to update this setting. Please retry.</p>}
+                {publicAiMutation.isSuccess && <p role="status" className="mt-3 text-xs text-emerald-300">Setting saved globally. Other viewers will see the update shortly.</p>}
+                <p className="mt-3 text-[11px] text-slate-500">Changes are global for the demo match, so one visitor's toggle affects all viewers. Only the demo match exposes public AI controls.</p>
+              </section>
+            )}
+
             <section className="mt-6 rounded-2xl border border-slate-800 bg-slate-900 p-5 sm:p-7">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-semibold uppercase tracking-widest text-slate-400">
@@ -629,6 +765,20 @@ function MatchCentre() {
               <div className="space-y-6">
                 <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
                   <div className="flex items-center gap-2">
+                    <Sparkles className="text-violet-300" size={19} />
+                    <h2 className="font-semibold">AI feature status</h2>
+                  </div>
+                  <p className="mt-2 text-sm leading-6 text-slate-300">The four AI features are controlled by the shared public switches above. Chat moderation and Ask Match use Account 1; ball commentary and innings summaries use Account 2. Provider failures use local fallbacks where supported.</p>
+                  <div className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                    <p className="rounded-lg bg-slate-950 p-3">Chat moderation: <strong className={match.aiChatModerationEnabled ? 'text-emerald-300' : 'text-amber-300'}>{match.aiChatModerationEnabled ? 'ON' : 'OFF'}</strong></p>
+                    <p className="rounded-lg bg-slate-950 p-3">Ask Match: <strong className={match.aiAskEnabled ? 'text-emerald-300' : 'text-amber-300'}>{match.aiAskEnabled ? 'ON' : 'OFF'}</strong></p>
+                    <p className="rounded-lg bg-slate-950 p-3">Ball commentary: <strong className={match.aiCommentaryEnabled ? 'text-emerald-300' : 'text-amber-300'}>{match.aiCommentaryEnabled ? 'ON' : 'OFF'}</strong></p>
+                    <p className="rounded-lg bg-slate-950 p-3">Innings summary: <strong className={match.aiInningsSummaryEnabled ? 'text-emerald-300' : 'text-amber-300'}>{match.aiInningsSummaryEnabled ? 'ON' : 'OFF'}</strong></p>
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+                  <div className="flex items-center gap-2">
                     <Target className="text-emerald-400" size={19} />
                     <h2 className="font-semibold">Over prediction</h2>
                   </div>
@@ -677,7 +827,7 @@ function MatchCentre() {
                 <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
                   <div className="flex items-center justify-between gap-3">
                     <h2 className="font-semibold">AI match commentary</h2>
-                    <span className="text-xs text-slate-500">Groq-powered</span>
+                    <span className="text-xs text-slate-500">{match.aiCommentaryEnabled ? 'Groq when available · local fallback' : 'Deterministic fallback'}</span>
                   </div>
 
                   {commentaryQuery.isLoading ? (
@@ -720,7 +870,7 @@ function MatchCentre() {
                     className="rounded-2xl border border-slate-800 bg-slate-900 p-5"
                   >
                     <h2 className="font-semibold">
-                      AI innings {summary.innings} summary
+                      {match.aiInningsSummaryEnabled ? 'AI / fallback' : 'Deterministic'} innings {summary.innings} summary
                     </h2>
                     <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-300">
                       {summary.highlights.map((highlight, index) => (
@@ -733,8 +883,9 @@ function MatchCentre() {
                 <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
                   <h2 className="font-semibold">Ask Match</h2>
                   <p className="mt-1 text-sm text-slate-400">
-                    Ask questions about this match. Answers use predefined
-                    queries over verified match scores and persisted deliveries.
+                    {match.aiAskEnabled
+                      ? 'Ask Match uses the critical AI account when available, with answers grounded in verified match scores and persisted deliveries. A rule-based answer is used if the provider is unavailable.'
+                      : 'Ask Match LLM is OFF. Questions are answered using deterministic rules over verified match scores and persisted deliveries; no Groq request is made.'}
                   </p>
 
                   <form onSubmit={onAskMatch} className="mt-4 space-y-2">
@@ -908,6 +1059,11 @@ function MatchCentre() {
 
                 <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
                   <h2 className="font-semibold">Live fan chat</h2>
+                  <p className={`mt-1 text-xs ${match.aiChatModerationEnabled ? 'text-emerald-300' : 'text-amber-300'}`}>
+                    {match.aiChatModerationEnabled
+                      ? 'Chat moderation is ON. Messages are checked by the critical AI account; if moderation is unavailable, message submission is temporarily blocked.'
+                      : 'Chat moderation is OFF. Messages are not being moderated by AI.'}
+                  </p>
 
                   <div
                     className="mt-4 max-h-80 space-y-3 overflow-y-auto"

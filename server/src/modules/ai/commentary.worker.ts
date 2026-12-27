@@ -36,6 +36,7 @@ interface CommentaryJob {
     teamA: string
     teamB: string
     venue: string | null
+    aiCommentaryEnabled: boolean
   }
 }
 
@@ -111,6 +112,7 @@ async function claimCommentaryJob(): Promise<CommentaryJob | null> {
           teamA: true,
           teamB: true,
           venue: true,
+          aiCommentaryEnabled: true,
         },
       },
     },
@@ -151,9 +153,10 @@ function deterministicCommentary(job: CommentaryJob): string {
 
 async function generateCommentary(job: CommentaryJob): Promise<{ content: string; model: string }> {
   if (!job.ball) throw new Error('Commentary job has no associated ball')
-  if (env.GROQ_API_KEY) {
+  const currentSettings = await prisma.match.findUnique({ where: { id: job.matchId }, select: { aiCommentaryEnabled: true } })
+  if (currentSettings?.aiCommentaryEnabled === true && env.GROQ_COMMENTARY_SUMMARY_API_KEY) {
     try {
-      return { content: await getAiProvider().generateCommentary(buildPrompt(job)), model: env.GROQ_MODEL }
+      return { content: await getAiProvider().generateCommentary(buildPrompt(job)), model: env.GROQ_COMMENTARY_SUMMARY_MODEL }
     } catch (error) {
       console.warn('[AI commentary] Provider failed; using deterministic fallback:', error instanceof Error ? error.message : 'unknown error')
     }

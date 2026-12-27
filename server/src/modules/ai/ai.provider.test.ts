@@ -1,3 +1,4 @@
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -5,7 +6,8 @@ process.env.NODE_ENV = 'test'
 process.env.DATABASE_URL = 'postgresql://test:test@localhost:5432/test'
 process.env.DIRECT_URL = 'postgresql://test:test@localhost:5432/test'
 process.env.JWT_SECRET = 'test-secret-that-is-at-least-thirty-two-characters-long'
-process.env.GROQ_API_KEY = 'test-key'
+process.env.GROQ_CHAT_ASK_API_KEY = 'critical-test-key'
+process.env.GROQ_COMMENTARY_SUMMARY_API_KEY = 'optional-test-key'
 
 async function getAiProvider() {
   const provider = await import('./ai.provider.js')
@@ -85,7 +87,7 @@ test('provider retries a transient server error once and then fails', async () =
 
     await assert.rejects(
       () => provider.generateCommentary('facts'),
-      /Groq request failed/,
+      /Groq (optional )?request failed/,
     )
 
     assert.equal(calls, 2)
@@ -136,9 +138,9 @@ test('summary falls back to exactly three deterministic highlights when Groq is 
 
 test('summary fallback does not require a valid Groq API key', async () => {
   const originalFetch = globalThis.fetch
-  const originalKey = process.env.GROQ_API_KEY
+  const originalKey = process.env.GROQ_COMMENTARY_SUMMARY_API_KEY
 
-  process.env.GROQ_API_KEY = ''
+  process.env.GROQ_COMMENTARY_SUMMARY_API_KEY = ''
 
   globalThis.fetch = async () => {
     throw new Error('Groq should not be called without an API key')
@@ -152,6 +154,6 @@ test('summary fallback does not require a valid Groq API key', async () => {
     assert.match(highlights[0]!, /156\/4/)
   } finally {
     globalThis.fetch = originalFetch
-    process.env.GROQ_API_KEY = originalKey
+    process.env.GROQ_COMMENTARY_SUMMARY_API_KEY = originalKey
   }
 })

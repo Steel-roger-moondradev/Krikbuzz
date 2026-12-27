@@ -61,6 +61,7 @@ async function main(): Promise<void> {
         data: {
           status: 'LIVE',
           simulatorPaused: true,
+          aiEnabled: false,
           currentInnings: 1,
           runs: 0,
           wickets: 0,

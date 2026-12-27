@@ -1,0 +1,1 @@
+ALTER TABLE "Match" ADD COLUMN "simulatorPaused" BOOLEAN NOT NULL DEFAULT true;

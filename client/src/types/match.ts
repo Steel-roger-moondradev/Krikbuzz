@@ -15,6 +15,10 @@ export interface Match {
   venue: string | null
   status: MatchStatus
   simulatorPaused?: boolean
+  aiChatModerationEnabled: boolean
+  aiAskEnabled: boolean
+  aiCommentaryEnabled: boolean
+  aiInningsSummaryEnabled: boolean
   startTime: string
   currentInnings: number
   runs: number

@@ -23,7 +23,15 @@ services:
         value: 1d
       - key: REDIS_URL
         sync: false
-      - key: GROQ_API_KEY
+      - key: GROQ_CHAT_ASK_API_KEY
         sync: false
-      - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+      - key: GROQ_CHAT_ASK_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_CHAT_ASK_RPM
+        value: 8
+      - key: GROQ_COMMENTARY_SUMMARY_API_KEY
+        sync: false
+      - key: GROQ_COMMENTARY_SUMMARY_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_COMMENTARY_SUMMARY_RPM
+        value: 8

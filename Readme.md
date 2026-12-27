@@ -83,3 +83,30 @@ Log out and log back in. An **Admin Console** link appears on the dashboard. Adm
 Only authenticated `ADMIN` users can call `/api/admin/demo` control endpoints. Public match viewing, fan predictions, and fan chat remain separate from simulator control.
 
 The simulator waits 3 seconds before its first delivery and uses a 3-second start-to-start cadence when database writes complete within the interval. If a write takes longer, the next delivery is delayed by a full interval rather than producing catch-up bursts.
+
+
+## Independent AI providers and controls
+
+Krikbuzz uses two separate Groq accounts. Configure both keys on the **server only**:
+
+- `GROQ_CHAT_ASK_API_KEY`: Account 1, used by chat moderation and Ask Match.
+- `GROQ_COMMENTARY_SUMMARY_API_KEY`: Account 2, used by ball commentary and innings summaries.
+
+Default model for both Groq accounts: `openai/gpt-oss-20b`. You can override the accounts independently with their respective `GROQ_*_MODEL` environment variables.
+
+Each account has its own model and rolling request budget (`GROQ_CHAT_ASK_MODEL`, `GROQ_CHAT_ASK_RPM`, `GROQ_COMMENTARY_SUMMARY_MODEL`, `GROQ_COMMENTARY_SUMMARY_RPM`). The defaults are deliberately conservative at 8 requests/minute per account. Set each RPM below the actual provider quota. Redis is used for a shared per-account limiter when `REDIS_URL` is configured; without Redis the limiter is process-local and is not shared between multiple server instances.
+
+### Shared public AI controls
+
+The public Match Centre exposes all four independent match-level switches to fans and admins for the `demo` match. The Admin Dashboard retains the same controls for admins; both interfaces update the same database settings, so changes are shared across viewers. Public endpoints are `GET /api/matches/demo/ai-settings` and `PATCH /api/matches/demo/ai-settings`. The public write endpoint is deliberately limited to the demo match; it does not grant access to simulator administration.
+
+The four switches are:
+
+1. **Chat moderation** — Account 1. When ON, every chat message is moderated by Groq when available. If the provider is missing or rate-limited, a conservative local filter blocks obvious abuse and personal information so chat remains available. When OFF, chat is intentionally unmoderated by AI.
+2. **Ask Match** — Account 1. When ON, supported answers can be phrased by Groq using verified database facts. If unavailable, the verified rule-based answer is returned. When OFF, only rule-based answers/refusals are used.
+3. **Ball commentary** — Account 2. When ON, the worker requests an LLM line for each delivery subject to the account's rate budget. When OFF or unavailable, deterministic commentary is still generated for every ball. This never blocks scoring or WebSocket delivery.
+4. **Innings summary** — Account 2. When ON, the worker requests three LLM highlights at innings completion. When OFF or unavailable, three statistical highlights are generated locally.
+
+The switches are stored on the Match record. Fans can change them through the public demo-only AI settings endpoint, while admins can continue using the protected admin endpoint. The public panel explains that controls exist both to demonstrate each AI capability and to conserve limited Groq API quota by disabling features that are not currently being demonstrated. The dashboard reports whether each account key is configured, but never returns key values. Queued commentary jobs re-read the current setting before making an LLM request.
+
+Copy `server/.env.example` to `server/.env` and fill in the database, JWT, Redis and two Groq account values. Do not put provider keys in `client/.env`, frontend code, screenshots or public repositories. The checked-in example contains placeholders only.
