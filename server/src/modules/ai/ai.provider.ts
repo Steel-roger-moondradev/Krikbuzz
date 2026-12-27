@@ -65,37 +65,83 @@ async function enforceProviderLimit(account: Account): Promise<void> {
   timestamps.push(now)
 }
 
-interface GroqPayload { choices?: Array<{ message?: { content?: string | null } }>; error?: { message?: string } }
+interface GroqPayload {
+  choices?: Array<{
+    finish_reason?: string | null
+    message?: {
+      content?: string | null
+      reasoning?: string | null
+    }
+  }>
+  error?: { message?: string }
+}
 
-async function groqChat(account: Account, system: string, user: string, maxTokens = 240): Promise<string> {
+interface GroqRequestOptions {
+  responseFormat?: 'json_object'
+}
+
+async function groqChat(
+  account: Account,
+  system: string,
+  user: string,
+  maxCompletionTokens = 512,
+  options: GroqRequestOptions = {},
+): Promise<string> {
   const config = accountConfig(account)
   if (!config.key) throw new Error(`Groq ${account} account API key is not configured`)
   await enforceProviderLimit(account)
+
   let response: Response | null = null
   for (let attempt = 0; attempt < 2; attempt += 1) {
     response = await fetch(API_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0,
-      max_tokens: maxTokens,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    }),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        // GPT-OSS spends tokens on reasoning. Excluding reasoning ensures
+        // the application receives the final answer in message.content.
+        include_reasoning: false,
+        reasoning_effort: 'low',
+        temperature: 0,
+        max_completion_tokens: maxCompletionTokens,
+        ...(options.responseFormat
+          ? { response_format: { type: options.responseFormat } }
+          : {}),
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
+
     if (response.ok || response.status < 500 || attempt === 1) break
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
+
   if (!response) throw new Error('Groq request failed before receiving a response')
   if (!response.ok) {
     const retryAfter = response.headers.get('retry-after')
     const detail = (await response.text()).slice(0, 250)
-    throw new Error(`Groq ${account} request failed (${response.status})${retryAfter ? `; retry-after=${retryAfter}s` : ''}: ${detail}`)
+    throw new Error(
+      `Groq ${account} request failed (${response.status})${retryAfter ? `; retry-after=${retryAfter}s` : ''}: ${detail}`,
+    )
   }
+
   const payload = await response.json() as GroqPayload
-  const content = payload.choices?.[0]?.message?.content?.trim()
-  if (!content) throw new Error(payload.error?.message ?? 'Groq returned an empty response')
+  const choice = payload.choices?.[0]
+  const content = choice?.message?.content?.trim()
+
+  if (!content) {
+    throw new Error(
+      payload.error?.message
+        ?? `Groq returned no final content (finish_reason=${choice?.finish_reason ?? 'unknown'})`,
+    )
+  }
+
   return content
 }
 
@@ -104,13 +150,13 @@ export const groqProvider: AiProvider = {
     'optional',
     'You are a precise cricket commentator. Use only the supplied persisted delivery facts. Do not invent crowd reactions, field placements, match context, statistics or outcomes. Return one concise sentence.',
     prompt,
-    100,
+    256,
   ),
   answerQuestion: (question, facts) => groqChat(
     'critical',
     'You are Krikbuzz Live. Answer only from the verified JSON facts supplied by the server. Do not infer missing statistics or introduce outside cricket knowledge. If facts are insufficient, say so. Keep the answer concise.',
     `VERIFIED MATCH FACTS (JSON):\n${JSON.stringify(facts)}\n\nQUESTION:\n${question}`,
-    180,
+    384,
   ),
   summarizeInnings: async (facts) => (await generateInningsSummary(facts)).highlights,
   moderateChat: async (text) => {
@@ -190,7 +236,8 @@ Allowed output:
 
 Rejected output:
 {"decision":"REJECT"}`,      text,
-      40,
+      256,
+      { responseFormat: 'json_object' },
     )
     const parsed = JSON.parse(content) as { decision?: string }
     if (parsed.decision !== 'ALLOW' && parsed.decision !== 'REJECT') throw new Error('Invalid moderation response')
@@ -202,15 +249,32 @@ export async function generateInningsSummary(facts: unknown): Promise<{ highligh
   try {
     const content = await groqChat(
       'optional',
-      'Create exactly three short factual highlights for this completed cricket innings. Use only the supplied statistics. Return valid JSON as an array of exactly three strings, with no markdown.',
+      'Create exactly three short factual highlights for this completed cricket innings. Use only the supplied statistics. Return one JSON object with a "highlights" array containing exactly three strings.',
       JSON.stringify(facts),
-      220,
+      512,
+      { responseFormat: 'json_object' },
     )
     const parsed = JSON.parse(content) as unknown
-    if (!Array.isArray(parsed) || parsed.length !== 3 || parsed.some((item) => typeof item !== 'string' || !item.trim())) {
+    // Accept the preferred JSON object and the legacy JSON array. The latter
+    // keeps compatibility with existing deployments and provider test fixtures.
+    const highlights = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object'
+        ? (parsed as { highlights?: unknown }).highlights
+        : undefined
+
+    if (
+      !Array.isArray(highlights)
+      || highlights.length !== 3
+      || highlights.some((item) => typeof item !== 'string' || !item.trim())
+    ) {
       throw new Error('Groq returned an invalid innings summary')
     }
-    return { highlights: parsed.map((item) => item.trim().slice(0, 240)), model: env.GROQ_COMMENTARY_SUMMARY_MODEL }
+
+    return {
+      highlights: highlights.map((item) => (item as string).trim().slice(0, 240)),
+      model: env.GROQ_COMMENTARY_SUMMARY_MODEL,
+    }
   } catch (error) {
     console.warn('[AI summary] Using deterministic highlights fallback:', error instanceof Error ? error.message : 'unknown provider error')
     return { highlights: buildDeterministicHighlights(facts), model: 'deterministic-fallback' }
