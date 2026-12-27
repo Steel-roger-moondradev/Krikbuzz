@@ -6,7 +6,7 @@ Krikbuzz Live is a full-stack cricket application built around a persistent, eve
 
 The project focuses not only on visible product features, but also on the engineering decisions required to keep a live feed consistent: durable event persistence, sequence ordering, replay, simulator coordination, asynchronous AI processing, and graceful handling of third-party provider limits.
 
-> **Deployment:** Frontend: [Add Vercel URL] · Backend/API: [Add Render URL]  
+> **Deployment:** Frontend: [Frontend](https://krikbuzz-ebon.vercel.app/) · Backend/API: [Backend](https://realtime-system.onrender.com)  
 > **Status:** Add current deployment and test status before publishing. Do not treat these links or status as verified until populated.
 
 ---
