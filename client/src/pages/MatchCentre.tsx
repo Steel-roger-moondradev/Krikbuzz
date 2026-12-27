@@ -82,10 +82,38 @@ function formatOvers(legalBalls: number) {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`
 }
 
-function nextPredictionOver(legalBalls: number) {
-  const completedOvers = Math.floor(legalBalls / 6)
-  return completedOvers + (legalBalls % 6 === 0 ? 1 : 2)
+function predictionErrorMessage(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'response' in error) {
+    const response = (error as {
+      response?: { data?: { error?: { message?: string }; message?: string } }
+    }).response
+    return response?.data?.error?.message ?? response?.data?.message ??
+      (error instanceof Error ? error.message : 'Unable to submit prediction')
+  }
+  return error instanceof Error ? error.message : 'Unable to submit prediction'
 }
+
+
+function latestInningsBall(balls: Ball[], innings: number): Ball | null {
+  return balls
+    .filter((ball) => ball.innings === innings)
+    .reduce<Ball | null>(
+      (latest, ball) =>
+        !latest || ball.seq > latest.seq ? ball : latest,
+      null,
+    )
+}
+
+function currentInningsOver(balls: Ball[], innings: number): number {
+  return latestInningsBall(balls, innings)?.overNumber ?? 0
+}
+
+function nextPredictionOver(balls: Ball[], innings: number) {
+  // Before the innings' first delivery, the first prediction is for Over 1.
+  // Once an over starts, fans predict the following over.
+  return currentInningsOver(balls, innings) + 1
+}
+
 
 function deliveryLabel(ball: Ball) {
   if (ball.isWicket) return 'W'
@@ -237,15 +265,40 @@ function MatchCentre() {
     },
   })
 
-  const predictionMutation = useMutation({
-    mutationFn: (bucket: PredictionBucket) =>
-      submitPrediction(matchId, {
-        innings: matchQuery.data!.currentInnings,
-        over: nextPredictionOver(matchQuery.data!.legalBalls),
-        bucket,
-      }),
-    onSuccess: () => setPredictionSubmitted(true),
-  })
+
+const predictionMutation = useMutation({
+  mutationFn: (bucket: PredictionBucket) => {
+    const match = matchQuery.data
+
+    if (!match) {
+      throw new Error('Match is not available')
+    }
+
+    return submitPrediction(matchId, {
+      innings: match.currentInnings,
+      over: nextPredictionOver(balls, match.currentInnings),
+      bucket,
+    })
+  },
+  onSuccess: () => {
+    setPredictionSubmitted(true)
+    void queryClient.invalidateQueries({
+      queryKey: ['leaderboard', matchId],
+    })
+  },
+  onError: (error: unknown) => {
+    const e = error as {
+      response?: { data?: { error?: { message?: string } } }
+    }
+
+    console.error(
+      '[Prediction submission]',
+      e.response?.data?.error?.message ??
+        (error instanceof Error ? error.message : 'Unable to submit prediction'),
+    )
+  },
+})
+
 
   const chatMutation = useMutation({
     mutationFn: (text: string) => sendChat(matchId, text),
@@ -282,7 +335,10 @@ function MatchCentre() {
   }, [
     matchId,
     matchQuery.data?.currentInnings,
-    nextPredictionOver(matchQuery.data?.legalBalls ?? 0),
+    nextPredictionOver(
+      balls,
+      matchQuery.data?.currentInnings ?? 1,
+    ),
   ])
 
   // WebSocket lifecycle: connect, replay, reconnect and recover missed events.
@@ -539,18 +595,17 @@ function MatchCentre() {
     )
     .slice(-50)
 
-  const predictionOver = match ? nextPredictionOver(match.legalBalls) : 1
+  const predictionOver = match
+    ? nextPredictionOver(balls, match.currentInnings)
+    : 1
 
+  // Fans may predict Over 20 while Over 19 is in progress.
+  // Predictions close when Over 20 itself starts.
   const predictionOpen = Boolean(
     match &&
       !predictionSubmitted &&
       match.status === 'LIVE' &&
-      !match.simulatorPaused &&
-      !balls.some(
-        (ball) =>
-          ball.innings === match.currentInnings &&
-          ball.overNumber === predictionOver,
-      ),
+      predictionOver <= 20,
   )
 
   const onSendChat = (event: FormEvent) => {
@@ -783,9 +838,11 @@ function MatchCentre() {
                     <h2 className="font-semibold">Over prediction</h2>
                   </div>
                   <p className="mt-2 text-sm text-slate-400">
-                    Predict total runs in over {predictionOver}. Predictions
-                    close when its first delivery begins. Correct predictions
-                    earn 10 points.
+                    {predictionOver <= 20
+                      ? currentInningsOver(balls, match.currentInnings) === 0
+                        ? `Innings has not started. Predict for Over 1 (0.1–0.6). Predictions close when its first delivery begins. Correct predictions earn 10 points.`
+                        : `Over ${currentInningsOver(balls, match.currentInnings)} is ongoing. Predict for Over ${predictionOver} (${predictionOver - 1}.1–${predictionOver - 1}.6). Predictions close when its first delivery begins. Correct predictions earn 10 points.`
+                      : 'Over 20 has started or the innings is complete. Predictions are closed; the final prediction window was Over 20 (19.1–19.6).'}
                   </p>
 
                   {!user ? (
@@ -794,7 +851,9 @@ function MatchCentre() {
                     </p>
                   ) : !predictionOpen ? (
                     <p className="mt-4 text-sm text-slate-400">
-                      Predictions are locked once the over begins.
+                      {predictionOver > 20
+                        ? 'Predictions are closed for this innings.'
+                        : 'Predictions are locked once the target over begins.'}
                     </p>
                   ) : (
                     <div className="mt-4 grid grid-cols-2 gap-2">
@@ -813,7 +872,7 @@ function MatchCentre() {
 
                   {predictionMutation.isError && (
                     <p role="alert" className="mt-3 text-sm text-red-400">
-                      {(predictionMutation.error as Error).message}
+                      {predictionErrorMessage(predictionMutation.error)}
                     </p>
                   )}
 

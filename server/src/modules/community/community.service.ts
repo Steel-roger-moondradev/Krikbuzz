@@ -150,6 +150,7 @@ async function moderateText(text: string): Promise<boolean> {
   }
 }
 
+
 export async function createPrediction(
   userId: string,
   matchId: string,
@@ -162,26 +163,16 @@ export async function createPrediction(
   try {
     return await prisma.$transaction(
       async (tx) => {
-        const isolation = await tx.$queryRaw<
-          Array<{ transaction_isolation: string }>
-        >`SHOW transaction_isolation`
-
-        console.info(
-          '[Prediction transaction isolation]',
-          isolation[0]?.transaction_isolation ?? 'unknown',
-        )
-
-        // Lock the match row to coordinate prediction eligibility
-        // with the live simulator.
+        // Serialize prediction submissions with simulator delivery writes.
+        // The simulator also locks/updates this Match row in its transaction.
         const matches = await tx.$queryRaw<
           Array<{
             id: string
             status: string
             currentInnings: number
-            legalBalls: number
           }>
         >`
-          SELECT id, status, "currentInnings", "legalBalls"
+          SELECT id, status, "currentInnings"
           FROM "Match"
           WHERE id = ${matchId}
           FOR UPDATE
@@ -213,29 +204,37 @@ export async function createPrediction(
           )
         }
 
-        // IMPORTANT:
-        // Predictions always target the upcoming over.
-        //
-        // legalBalls = 0  -> Over 1
-        // legalBalls = 1  -> Over 2
-        // legalBalls = 5  -> Over 2
-        // legalBalls = 6  -> Over 2
-        // legalBalls = 8  -> Over 3
-        // legalBalls = 12 -> Over 3
-        //
-        // Wides and no-balls do not increment legalBalls.
-        const expectedOver =
-          Math.ceil(match.legalBalls / 6) + 1
-
-        console.info('[Prediction eligibility]', {
-          matchId,
-          status: match.status,
-          requestedInnings: input.innings,
-          currentInnings: match.currentInnings,
-          requestedOver: input.over,
-          expectedOver,
-          legalBalls: match.legalBalls,
+        // The latest persisted delivery identifies the over currently
+        // in progress. This includes wides and no-balls.
+        const latestBall = await tx.ball.findFirst({
+          where: {
+            matchId,
+            innings: match.currentInnings,
+          },
+          orderBy: {
+            seq: 'desc',
+          },
+          select: {
+            overNumber: true,
+          },
         })
+
+        // `overNumber` is the persisted one-based over key used by Ball and Prediction.
+        // Before the first delivery, fans predict key 1 (cricket notation 0.1–0.6).
+        // Once an over has started, fans predict the following over.
+        // Example: while Ball.overNumber is 3, predict key 4 (cricket notation 3.1–3.6).
+        // The final prediction window is key 20 (19.1–19.6). Predictions close when key 20 starts.
+        const expectedOver = latestBall
+          ? latestBall.overNumber + 1
+          : 1
+
+        if (expectedOver > 20) {
+          throw new ApiError(
+            409,
+            'PREDICTION_CLOSED',
+            'Predictions are closed because Over 20 has already started.',
+          )
+        }
 
         if (input.over !== expectedOver) {
           throw new ApiError(
@@ -245,12 +244,12 @@ export async function createPrediction(
           )
         }
 
-        // Never accept a prediction if the first delivery
-        // of the target over has already been recorded.
+        // Defensive check: never accept a prediction after any delivery
+        // of its target over has been persisted.
         const existingBall = await tx.ball.findFirst({
           where: {
             matchId,
-            innings: input.innings,
+            innings: match.currentInnings,
             overNumber: input.over,
           },
           select: {
@@ -266,8 +265,6 @@ export async function createPrediction(
           )
         }
 
-        // Database uniqueness constraints still protect against
-        // duplicate predictions by the same user.
         return tx.prediction.create({
           data: {
             userId,
@@ -305,6 +302,7 @@ export async function createPrediction(
     throw error
   }
 }
+
 
 export async function getLeaderboard(matchId: string) {
   const match = await prisma.match.findUnique({
